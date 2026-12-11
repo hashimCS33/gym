@@ -10,6 +10,9 @@ vi.mock("next/headers", async () => {
   };
 });
 
+// Route Handlers and Server Actions call revalidatePath, which needs a Next.js request context.
+vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
+
 beforeEach(async () => {
   requestCookies.clear();
   await resetState();

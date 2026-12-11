@@ -1,7 +1,7 @@
 import "server-only";
-import { and, asc, eq, type SQL } from "drizzle-orm";
+import { and, asc, eq, gte, lt, sql, type SQL } from "drizzle-orm";
 import { db } from "@/db";
-import { bookings, gymClasses, users } from "@/db/schema";
+import { bookings, gymClasses, users, type ClassType } from "@/db/schema";
 import { assertCanAny, can } from "@/server/auth/permissions";
 import type { SessionUser } from "@/server/auth/session";
 import { AppError, notFound } from "@/server/errors";
@@ -14,6 +14,8 @@ const classColumns = {
   startsAt: gymClasses.startsAt,
   endsAt: gymClasses.endsAt,
   capacity: gymClasses.capacity,
+  type: gymClasses.type,
+  room: gymClasses.room,
 };
 
 export async function createClass(user: SessionUser, input: unknown) {
@@ -51,4 +53,54 @@ export async function listMyClassRoster(user: SessionUser, classId: unknown) {
     .orderBy(asc(bookings.createdAt));
 
   return { class: gymClass, roster };
+}
+
+/**
+ * Schedule columns for members: coach name only (no email), seat counts from the server, and the caller's
+ * own active booking id. Correlated subqueries use the `bookings_class_status_idx` and partial unique indexes.
+ */
+function scheduleColumns(user: SessionUser) {
+  return {
+    ...classColumns,
+    coachName: users.name,
+    bookedCount: sql<number>`(
+      select count(*)::int from ${bookings}
+      where ${bookings.classId} = ${gymClasses.id} and ${bookings.status} = 'booked'
+    )`.mapWith(Number),
+    myBookingId: sql<string | null>`(
+      select ${bookings.id} from ${bookings}
+      where ${bookings.classId} = ${gymClasses.id} and ${bookings.userId} = ${user.id} and ${bookings.status} = 'booked'
+      limit 1
+    )`,
+  };
+}
+
+export type ScheduleClass = Awaited<ReturnType<typeof listSchedule>>[number];
+
+/** Classes starting in `[from, to)`, optionally of one type, earliest first. */
+export async function listSchedule(user: SessionUser, range: { from: Date; to: Date; type?: ClassType }) {
+  assertCanAny(user.role, "schedule:read:own");
+  const filters: SQL[] = [gte(gymClasses.startsAt, range.from), lt(gymClasses.startsAt, range.to)];
+  if (range.type) filters.push(eq(gymClasses.type, range.type));
+  return db
+    .select(scheduleColumns(user))
+    .from(gymClasses)
+    .innerJoin(users, eq(users.id, gymClasses.coachId))
+    .where(and(...filters))
+    .orderBy(asc(gymClasses.startsAt))
+    .limit(200);
+}
+
+/** One class with seat counts. Malformed or unknown ids are 404. */
+export async function getClassDetail(user: SessionUser, classId: unknown): Promise<ScheduleClass> {
+  assertCanAny(user.role, "schedule:read:own");
+  const id = parseIdOr404(classId);
+  const [row] = await db
+    .select(scheduleColumns(user))
+    .from(gymClasses)
+    .innerJoin(users, eq(users.id, gymClasses.coachId))
+    .where(eq(gymClasses.id, id))
+    .limit(1);
+  if (!row) throw notFound();
+  return row;
 }

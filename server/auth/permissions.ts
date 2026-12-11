@@ -3,16 +3,19 @@ import { forbidden } from "@/server/errors";
 
 // Single source of truth for authorization. `:own` = scoped to the caller's rows,
 // `:any` = explicit cross-user access. Admin access is listed explicitly, never implied.
+// `schedule:read:own`: read the class schedule; per-user fields in it (own booking id) are scoped to the caller.
 export const PERMISSIONS = {
   member: [
+    "schedule:read:own",
     "booking:read:own",
     "booking:create:own",
     "booking:cancel:own",
     "membership:read:own",
     "account:password:own",
   ],
-  coach: ["roster:read:own", "account:password:own"],
+  coach: ["schedule:read:own", "roster:read:own", "account:password:own"],
   admin: [
+    "schedule:read:own",
     "booking:read:any",
     "booking:cancel:any",
     "membership:read:any",

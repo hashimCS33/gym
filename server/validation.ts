@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { userRole } from "@/db/schema/enums";
+import { classType, userRole } from "@/db/schema/enums";
 import { notFound } from "@/server/errors";
 
 // Boundary schemas for all client input. Always `.strict()` (z.strictObject): unknown keys are rejected,
@@ -26,7 +26,20 @@ export const changePasswordSchema = z.strictObject({
   newPassword,
 });
 
+/** Request body of `POST /api/bookings`. */
 export const bookClassSchema = z.strictObject({ classId: idSchema });
+
+/** Client-generated idempotency key (UUID), sent as the `Idempotency-Key` header or in Server Action input. */
+export const idempotencyKeySchema = idSchema;
+
+/** Data-layer input of `bookClass`. The user always comes from the session, never from here. */
+export const bookClassInputSchema = z.strictObject({ classId: idSchema, idempotencyKey: idempotencyKeySchema });
+
+/** Data-layer input of `cancelMyBooking`. A malformed `bookingId` is treated as not found (404), like path ids. */
+export const cancelBookingInputSchema = z.strictObject({
+  bookingId: z.string(),
+  idempotencyKey: idempotencyKeySchema,
+});
 
 const isoDate = z.iso.datetime({ offset: true }).transform((s) => new Date(s));
 
@@ -37,10 +50,25 @@ export const createClassSchema = z
     startsAt: isoDate,
     endsAt: isoDate,
     capacity: z.int().min(1).max(500),
+    type: z.enum(classType.enumValues).optional(),
+    room: z.string().trim().min(1).max(60).optional(),
   })
   .refine((v) => v.endsAt > v.startsAt, { path: ["endsAt"], message: "must be after startsAt" });
 
 export const setRoleSchema = z.strictObject({ role: z.enum(userRole.enumValues) });
+
+/**
+ * `/schedule` search params. Not strict on purpose: a page cannot answer 400, and links may carry unrelated
+ * params (tracking, `tab`). Unknown keys are dropped and malformed values fall back to defaults.
+ */
+export const scheduleSearchSchema = z.object({
+  day: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .optional()
+    .catch(undefined),
+  type: z.enum(classType.enumValues).optional().catch(undefined),
+});
 
 export type LoginInput = z.infer<typeof loginSchema>;
 export type CreateClassInput = z.infer<typeof createClassSchema>;
