@@ -26,6 +26,16 @@ export default defineConfig({
       {
         extends: true,
         test: {
+          name: "ui",
+          environment: "jsdom",
+          include: ["**/*.test.tsx"],
+          exclude: sharedExclude,
+          setupFiles: ["./test/ui/setup.ts"],
+        },
+      },
+      {
+        extends: true,
+        test: {
           name: "integration",
           environment: "node",
           include: ["**/*.int.test.ts"],
