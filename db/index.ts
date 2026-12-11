@@ -1,13 +1,12 @@
 import "server-only";
-import { drizzle } from "drizzle-orm/postgres-js";
-import postgres from "postgres";
 import { getEnv } from "@/env";
-import * as schema from "./schema";
+import { createDb } from "./client";
 
-// Reuse one connection pool across dev hot reloads.
-const globalForDb = globalThis as unknown as { pgClient?: ReturnType<typeof postgres> };
+// Reuse one pool across dev hot reloads only. Tests and production get a fresh pool per module load.
+const globalForDb = globalThis as unknown as { appDb?: ReturnType<typeof createDb> };
 
-const client = globalForDb.pgClient ?? postgres(getEnv().DATABASE_URL, { max: 10 });
-if (getEnv().NODE_ENV !== "production") globalForDb.pgClient = client;
+const instance = globalForDb.appDb ?? createDb(getEnv().DATABASE_URL);
+if (getEnv().NODE_ENV === "development") globalForDb.appDb = instance;
 
-export const db = drizzle({ client, schema });
+export const db = instance.db;
+export const pgClient = instance.client;

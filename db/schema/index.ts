@@ -1,3 +1,6 @@
-// Drizzle table definitions. Export every table from this file.
-// No business tables yet.
-export {};
+// Drizzle table definitions. Export every table and enum from this file.
+export * from "./enums";
+export * from "./users";
+export * from "./memberships";
+export * from "./gym-classes";
+export * from "./bookings";
