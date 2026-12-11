@@ -11,7 +11,8 @@
 **Files/areas changed:** `db/schema/*`, `db/client.ts`, `db/seed.ts`, `drizzle/0000_core_schema.sql`, `server/auth/*`, `server/data/*`, `server/{http,errors,validation}.ts`, `app/api/**`, `app/login/*`, `test/integration/*`, `vitest.config.mts`, `docker-compose.yml`, `.github/workflows/ci.yml`, `CLAUDE.md`.
 **Migrations:** y: `0000_core_schema` (generated, not hand-edited; applied to local dev DB)
 **Env vars added:** `DATABASE_URL_TEST`, `REDIS_URL_TEST` (tests only). Existing: `DATABASE_URL`, `REDIS_URL`. `SESSION_SECRET` not needed (random tokens, hashed).
-**Gate results:** lint ✅ · typecheck ✅ · test ✅ (89/89) · build ✅ · actionlint ✅ · `pnpm audit --prod` ✅ (0 vulns) · `next start` smoke test ✅
+**Gate results (local re-run at `5dee46b`, 2026-12-11):** lint ✅ · typecheck ✅ (`next typegen && tsc --noEmit`) · test ✅ (12 files, 89/89) · build ✅ (no warnings) · `pnpm audit --prod` ✅ (0 vulns). Earlier, at `686105a`: actionlint ✅ · `next start` smoke test ✅ (not re-run).
+**CI:** PR #1, GitHub CI run #2 passed: 12 test files, 89/89 tests (reported by the repo owner; not checked from this session).
 **API:** `POST /api/auth/{login,logout}` · `POST /api/account/password` · `GET|POST /api/bookings` · `GET /api/bookings/:id` · `POST /api/bookings/:id/cancel` · `GET /api/memberships/{me,:id}` · `POST /api/classes` · `GET /api/classes/:id/roster` · `PATCH /api/admin/users/:id/role`
 
 **Manual test checklist** (`pnpm db:up && pnpm db:migrate && pnpm db:seed && pnpm dev`; password `gym-dev-password`)
@@ -37,9 +38,10 @@
 **Known issues / TODO**
 - `/login` is a test harness only (no redirects, no UI beyond forms). Safari needs `next dev --experimental-https` for the Secure cookie on localhost.
 - Code stays in the root layout (`db/`, `server/`) per CLAUDE.md, not `src/` as the Phase 1 spec suggested.
+- `5dee46b` changed `typecheck` to run `next typegen` first, so route types (e.g. `RouteContext`) exist before `tsc` in fresh checkouts and CI.
 
 **Next steps**
-- Push branch and open a PR; confirm CI runs the integration suite green.
+- Review and approve PR #1, then merge (not merged yet).
 - Address the open Medium findings (security headers, log sanitizing, trusted-proxy config).
 
 ## 2026-12-11 · feat/claude-code-guardrails
