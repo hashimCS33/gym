@@ -41,6 +41,8 @@ export default defineConfig({
             NODE_ENV: "test",
             DATABASE_URL: process.env.DATABASE_URL_TEST ?? "",
             REDIS_URL: process.env.REDIS_URL_TEST ?? "",
+            // Concurrency tests fire 10+ transactions at once; each needs its own connection.
+            DATABASE_POOL_MAX: "20",
           },
         },
       },

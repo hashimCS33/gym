@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
 import { db } from "@/db";
-import { gymClasses, memberships, users, type Role } from "@/db/schema";
+import { gymClasses, memberships, users, type ClassType, type Role } from "@/db/schema";
 import { getEnv } from "@/env";
 import { SESSION_COOKIE } from "@/server/auth/cookie";
 import { hashPassword } from "@/server/auth/password";
@@ -17,7 +17,7 @@ export async function resetState() {
   if (env.NODE_ENV !== "test" || !new URL(env.DATABASE_URL).pathname.endsWith("_test")) {
     throw new Error("Refusing to reset a non-test database.");
   }
-  await db.execute(sql`TRUNCATE TABLE bookings, gym_classes, memberships, users CASCADE`);
+  await db.execute(sql`TRUNCATE TABLE idempotency_keys, bookings, gym_classes, memberships, users CASCADE`);
   await redis.flushdb();
 }
 
@@ -48,7 +48,10 @@ export async function createActiveMembership(userId: string) {
   return row;
 }
 
-export async function createClass(coachId: string, opts: { capacity?: number; startsInMs?: number } = {}) {
+export async function createClass(
+  coachId: string,
+  opts: { capacity?: number; startsInMs?: number; type?: ClassType; room?: string } = {},
+) {
   const startsAt = new Date(Date.now() + (opts.startsInMs ?? DAY));
   const [row] = await db
     .insert(gymClasses)
@@ -58,6 +61,8 @@ export async function createClass(coachId: string, opts: { capacity?: number; st
       startsAt,
       endsAt: new Date(startsAt.getTime() + 60 * 60 * 1000),
       capacity: opts.capacity ?? 10,
+      type: opts.type,
+      room: opts.room,
     })
     .returning({ id: gymClasses.id });
   return row;
@@ -83,3 +88,5 @@ export function jsonRequest(method: string, path: string, body?: unknown, header
 }
 
 export const idCtx = (id: string) => ({ params: Promise.resolve({ id }) });
+
+export const newKey = () => crypto.randomUUID();

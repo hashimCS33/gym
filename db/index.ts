@@ -5,7 +5,7 @@ import { createDb } from "./client";
 // Reuse one pool across dev hot reloads only. Tests and production get a fresh pool per module load.
 const globalForDb = globalThis as unknown as { appDb?: ReturnType<typeof createDb> };
 
-const instance = globalForDb.appDb ?? createDb(getEnv().DATABASE_URL);
+const instance = globalForDb.appDb ?? createDb(getEnv().DATABASE_URL, { max: getEnv().DATABASE_POOL_MAX ?? 10 });
 if (getEnv().NODE_ENV === "development") globalForDb.appDb = instance;
 
 export const db = instance.db;

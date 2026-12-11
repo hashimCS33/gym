@@ -7,6 +7,8 @@ export const envSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
   DATABASE_URL: z.url({ protocol: /^postgres(ql)?$/ }),
   REDIS_URL: z.url({ protocol: /^rediss?$/ }),
+  /** Postgres pool size. Optional; `db/index.ts` falls back to 10. Integration tests raise it for real parallelism. */
+  DATABASE_POOL_MAX: z.coerce.number().int().min(1).max(100).optional(),
 });
 
 export type Env = z.infer<typeof envSchema>;

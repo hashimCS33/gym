@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
 import { check, index, integer, pgTable, text, uuid } from "drizzle-orm/pg-core";
 import { timestamps, timestamptz } from "./columns";
+import { classType } from "./enums";
 import { users } from "./users";
 
 export const gymClasses = pgTable(
@@ -8,6 +9,8 @@ export const gymClasses = pgTable(
   {
     id: uuid("id").primaryKey().defaultRandom(),
     title: text("title").notNull(),
+    type: classType("type").notNull().default("strength"),
+    room: text("room"),
     coachId: uuid("coach_id")
       .notNull()
       .references(() => users.id, { onDelete: "restrict" }),
