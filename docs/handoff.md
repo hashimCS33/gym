@@ -1,5 +1,73 @@
 # Handoff Log
 
+## 2026-12-11 · feat/booking-concurrency (Phase 2 · security follow-up, uncommitted on `e24c01a`)
+**Summary** (closes every Medium/Low from the Phase 2 audit below)
+- M · log sanitizing: `route()` and `loginAction` log `safeErrorSummary()` (+ method, path without query) instead of raw errors (Drizzle query/params).
+- M · security headers: `security-headers.ts` via `next.config.ts` `headers()` on `/:path*`: CSP, HSTS (prod), XFO `DENY`, nosniff, Referrer-Policy, COOP, Permissions-Policy; `poweredByHeader: false`.
+- L · pool: booking txs capped per process at `floor(pool/2)` (`server/concurrency.ts`; queue ≤200, wait ≤1s → `BUSY`); `lock_timeout` 5s→2s, `statement_timeout` 10s→5s.
+- L · purge: `instrumentation.ts` schedules it hourly (first run +60s); `SET NX EX` lock `app:jobs:idempotency-purge` = once per window across instances; deletes in 1000-row batches.
+- L · `bookingId` max 64 chars (longer → 400 `INVALID_REQUEST`); REST cancel path id goes through `parseIdOr404` (any malformed id → 404).
+
+**Files/areas changed:** `server/{http,concurrency,validation}.ts`, `server/data/{bookings,idempotency}.ts`, `server/jobs/{schedule,config,idempotency-purge}.ts`, `instrumentation.ts`, `security-headers.ts`, `next.config.ts` (now a phase function), `db/index.ts` (`dbPoolMax`), `app/login/actions.ts`, `app/api/bookings/[id]/cancel/route.ts`, tests.
+**Migrations:** n · **Env vars added:** none
+**Gate results (working tree):** lint ✅ · typecheck ✅ · test ✅ (25 files, 196/196, +26; timing-sensitive files re-run 3× green) · build ✅ (no warnings) · `pnpm audit --prod` ✅ (0)
+**Verified:** red before each fix; mutation-checked (limiter off → pool-starvation test fails, read blocked >1s; no lock release → purge retry test fails). `next start`: headers on pages, API and `_next/static`; Edge (headless) on `/login`, `/schedule`, `/bookings` in prod and dev: hydrated, client navigation OK, 0 CSP violations or console errors; purge ran (lock TTL ≈3216s).
+
+**Manual test checklist** (`pnpm build && pnpm start`; alice / `gym-dev-password`)
+- [ ] `curl -sI localhost:3000/login` and `curl -sI -X POST localhost:3000/api/bookings` → CSP with `frame-ancestors 'none'`, HSTS, `X-Frame-Options: DENY`, nosniff; no `X-Powered-By`
+- [ ] `pnpm dev`: CSP adds `'unsafe-eval'`/`ws:`, no HSTS; DevTools console on `/login`, `/schedule`, `/bookings`, `/classes/<id>` shows no CSP errors; Book + Cancel still work
+- [ ] From another origin (e.g. DevTools on example.com) inject `<iframe src="http://localhost:3000/schedule">` → refused
+- [ ] alice `POST /api/bookings/<300×a>/cancel` → 404; signed out → 401; alice cancelling another member's booking id → 404
+- [ ] `docker compose stop postgres`, signed-in `GET /api/bookings` → 500 `internal_error`; server log line has only method/path/name/pgCode (no SQL, params, emails); restart Postgres
+- [ ] `DATABASE_POOL_MAX=4 pnpm dev`; in psql hold `BEGIN; SELECT 1 FROM gym_classes WHERE id='<id>' FOR NO KEY UPDATE;` and fire 6 bookings → `/schedule` still loads, extra requests get 503 `BUSY` after ~1s; `ROLLBACK`
+- [ ] Insert an `idempotency_keys` row with `created_at = now() - interval '25 hours'`, `redis-cli DEL app:jobs:idempotency-purge`, `pnpm start`, wait 70s → row gone, `redis-cli TTL app:jobs:idempotency-purge` > 0
+
+**Security audit (repeat, branch diff + working tree):** no Critical/High/Medium. Low: CSP keeps `script-src 'unsafe-inline'` (PPR/Cache Components rule out nonces); the booking cap is per process, so a multi-account burst can still return `BUSY` for others (but cannot starve the pool). Info: `db/seed.ts` logs `error.message` (local CLI only).
+**Known issues / TODO**
+- Deploy over HTTPS only: HSTS uses `includeSubDomains` and the CSP has `upgrade-insecure-requests`. Size Postgres `max_connections` ≥ instances × `DATABASE_POOL_MAX`.
+- The purge timer runs inside the Node server process (self-hosted). On serverless, call `runIdempotencyPurge()` from an external cron instead. `instrumentation.ts` reads `process.env.NEXT_RUNTIME` directly: Next's documented runtime switch, not config.
+- Still open from Phase 1 (out of scope here): Medium: rightmost-XFF assumes exactly one proxy; per-email login cap allows a 15-min lockout. Low: no session revoke on user delete; cancelling started classes allowed; admins can demote admins.
+- Local dev DB is the older seed (no noor/maya, no bookable classes for alice), so the browser check covered render, hydration and navigation, not a Book click.
+
+**Next steps:** review, then commit as `fix(security): …`/`test: …` (nothing committed, not pushed); then push and open the PR. Decide the Phase 1 items.
+
+## 2026-12-11 · feat/booking-concurrency (Phase 2)
+**Summary**
+- `bookClass`/`cancelMyBooking(user, { …, idempotencyKey })` return a typed Result (`lib/booking-result.ts`): 401/403/404/409 `ALREADY_BOOKED`·`CLASS_FULL`·`CLASS_STARTED`/422 `IDEMPOTENCY_MISMATCH`/503 `BUSY`, plus 400 `INVALID_REQUEST`, 429 `RATE_LIMITED`, 500 `INTERNAL_ERROR`.
+- **Lock order** (every path): idempotency key → class row `FOR UPDATE` → bookings, READ COMMITTED, `lock_timeout 5s`/`statement_timeout 10s`. Partial unique index is the backstop (savepoint → `ALREADY_BOOKED`).
+- **Idempotency:** key unique per (user, scope, key); same key + same payload replays the stored status/body (no work); different payload → 422. Business rejections commit with their stored response; lock timeout/deadlock roll back incl. the key → `BUSY` + `Retry-After`, retryable with the same key. REST: `Idempotency-Key` header (missing → server-generated, no replay).
+- Redis rate limit 30 booking mutations/min/user (`app:ratelimit-booking:<id>`). UI: `/schedule`, `/classes/[id]`, `/bookings`; `BookButton` reuses one key per intent; layout-level toasts.
+- Tests 170 (+81): 10-way last-seat race ×20 (1 winner, 9 `CLASS_FULL`), idempotency, cancel, IDOR, actions, UI (jsdom). Mutation-checked: no row lock → race fails; fresh key per click → UI retry test fails.
+
+**Files/areas changed:** `db/schema/{idempotency-keys,gym-classes,enums}.ts`, `drizzle/0001_*`, `db/seed.ts`, `server/data/{bookings,classes,idempotency}.ts`, `server/{booking-boundary,rate-limit,request-hash,errors,validation}.ts`, `server/auth/{permissions,page-guard}.ts`, `app/api/bookings/**`, `app/(member)/**`, `components/**`, `lib/**`, `app/{layout,page,globals.css}`, tests, `vitest.config.mts`, `package.json`.
+**Migrations:** y: `0001_booking_idempotency` (generated, additive: `idempotency_keys`, `gym_classes.type` enum default `strength`, `gym_classes.room`; applied to local dev DB)
+**Env vars added:** `DATABASE_POOL_MAX` (optional, default 10; integration tests set 20)
+**Gate results (`e24c01a`):** lint ✅ · typecheck ✅ · test ✅ (19 files, 170/170) · build ✅ (no warnings) · `pnpm audit --prod` ✅ (0)
+**Breaking (API):** booking error codes are now uppercase; a repeated cancel returns 200 (was 409). Existing tests updated, no scenario removed.
+
+**Manual test checklist** (`pnpm db:migrate && pnpm db:seed` on an empty DB, `pnpm dev`; password `gym-dev-password`; members alice, noor, maya…)
+- [ ] Double-click **Book** on `/schedule` as alice → one "Holding seat…" → "Booked" + "You're in"; `bookings` has one row
+- [ ] Two browsers (alice, noor) on tomorrow's "Power Hour" (1 spot left, orange) click Book together → one "Booked", one "Class full" + "Someone took the last spot. No booking was made."
+- [ ] `/bookings` → Cancel → "Release your spot? Keep / Cancel booking"; Keep sends nothing; Cancel booking → toast, card leaves Upcoming; rebook on the class page → 201
+- [ ] alice `POST /api/bookings/<noor's bookingId>/cancel` → 404, and `GET /api/bookings/<id>` → 404
+- [ ] bob (expired membership) → button reads "Get a membership"; `POST /api/bookings` → 403 `FORBIDDEN`
+- [ ] DevTools offline → Book → "Try again"; back online → Try again → Booked; same `Idempotency-Key`, one row
+- [ ] `POST /api/bookings` with `Idempotency-Key: 1` → 400; with `{classId, userId}` → 400; same key twice → identical 201 bodies
+- [ ] 31 booking requests within a minute → 429 `RATE_LIMITED` + `Retry-After`
+- [ ] Signed out → `/schedule` redirects to `/login`; coach sees schedule without Book buttons; "Sprint Intervals" shows muted "Class full"
+- [ ] 390px and 1280px: no horizontal scroll; sidebar stacks under the list on mobile
+
+**Security audit (branch diff):** no Critical/High. Open: Medium: `route()` logs raw unexpected errors (Drizzle params) on the REST booking paths (use `safeErrorSummary`); security headers still missing (pre-existing). Low: 5s lock waits can tie up the pool under cross-user bursts; purge not scheduled; `bookingId` string unbounded.
+
+**Known issues / TODO**
+- `purgeExpiredIdempotencyKeys()` exists and is tested but nothing schedules it. Times use fixed `GYM_TIME_ZONE = "UTC"` (`lib/gym-time.ts`).
+- "Membership"/"Get a membership" link to `/bookings#membership` (no purchase flow). Cancelling a started class is still allowed.
+- Visual check used Edge via a cached playwright-core (Playwright MCP needs Chrome, not installed); Safari not checked. Local DB `gym_preview` + Redis DB 2 were created for it and can be dropped.
+
+**Next steps**
+- Review, push `feat/booking-concurrency` and open the PR (not pushed).
+- Fix the Medium/Low audit items; schedule the purge; make the gym time zone configurable.
+
 ## 2026-12-11 · feat/core-schema-auth (Phase 1)
 **Summary**
 - Schema: `users`, `memberships`, `gym_classes`, `bookings` (uuid PKs, timestamptz, pgEnums, explicit `onDelete`, partial unique + expression indexes, CHECKs).

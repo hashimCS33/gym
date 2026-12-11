@@ -57,3 +57,12 @@ describe("getEnv", () => {
     expect(() => getEnv()).toThrow(/DATABASE_URL/);
   });
 });
+
+describe("DATABASE_POOL_MAX", () => {
+  it("is optional and coerced to a bounded integer", () => {
+    expect(parseEnv(valid).DATABASE_POOL_MAX).toBeUndefined();
+    expect(parseEnv({ ...valid, DATABASE_POOL_MAX: "20" }).DATABASE_POOL_MAX).toBe(20);
+    expect(() => parseEnv({ ...valid, DATABASE_POOL_MAX: "0" })).toThrow(/DATABASE_POOL_MAX/);
+    expect(() => parseEnv({ ...valid, DATABASE_POOL_MAX: "abc" })).toThrow(/DATABASE_POOL_MAX/);
+  });
+});

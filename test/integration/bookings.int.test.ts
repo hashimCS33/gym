@@ -8,7 +8,7 @@ import { GET as myMembershipGET } from "@/app/api/memberships/me/route";
 import { db } from "@/db";
 import { bookings, gymClasses } from "@/db/schema";
 import { bookClass } from "@/server/data/bookings";
-import { createActiveMembership, createClass, createUser, idCtx, jsonRequest, signIn, signOutLocally } from "./helpers";
+import { createActiveMembership, createClass, createUser, idCtx, jsonRequest, newKey, signIn, signOutLocally } from "./helpers";
 
 type U = Awaited<ReturnType<typeof createUser>>;
 
@@ -69,7 +69,11 @@ describe("IDOR: bookings and memberships are scoped to their owner", () => {
     await signIn(alice);
     expect((await getBookingReq("not-a-uuid")).status).toBe(404);
     expect((await cancel("1 OR 1=1")).status).toBe(404);
+    expect((await cancel("a".repeat(300))).status).toBe(404); // over the 64-char input bound: still 404 on a path id
     expect((await getMembershipReq("../x")).status).toBe(404);
+
+    signOutLocally();
+    expect((await cancel("a".repeat(300))).status).toBe(401); // authentication before any id parsing
   });
 
   it("listMyBookings returns only the caller's bookings, without sensitive columns", async () => {
@@ -133,7 +137,7 @@ describe("bookClass rules", () => {
     const noMembership = await createUser("member");
     const { res, body } = await bookAs(noMembership);
     expect(res.status).toBe(403);
-    expect(body.error).toBe("membership_required");
+    expect(body.error).toBe("FORBIDDEN");
   });
 
   it("rejects a full class (409)", async () => {
@@ -141,24 +145,26 @@ describe("bookClass rules", () => {
     expect((await bookAs(bob, tiny)).res.status).toBe(201);
     const { res, body } = await bookAs(alice, tiny);
     expect(res.status).toBe(409);
-    expect(body.error).toBe("class_full");
+    expect(body.error).toBe("CLASS_FULL");
   });
 
   it("rejects a class that already started (409)", async () => {
     const { id: past } = await createClass(coach.id, { startsInMs: -60_000 });
     const { res, body } = await bookAs(alice, past);
     expect(res.status).toBe(409);
-    expect(body.error).toBe("class_already_started");
+    expect(body.error).toBe("CLASS_STARTED");
   });
 
-  it("rejects double booking via the partial unique index (409), but allows rebooking after cancel", async () => {
+  it("rejects double booking (409), but allows rebooking after cancel; a repeated cancel is idempotent (200)", async () => {
     const first = await bookAs(alice);
     const { res, body } = await bookAs(alice);
     expect(res.status).toBe(409);
-    expect(body.error).toBe("already_booked");
+    expect(body.error).toBe("ALREADY_BOOKED");
 
     expect((await cancel(first.body.booking.id)).status).toBe(200);
-    expect((await cancel(first.body.booking.id)).status).toBe(409);
+    const again = await cancel(first.body.booking.id);
+    expect(again.status).toBe(200);
+    expect((await again.json()).booking).toMatchObject({ id: first.body.booking.id, status: "cancelled" });
     expect((await bookAs(alice)).res.status).toBe(201);
   });
 
@@ -182,13 +188,15 @@ describe("bookClass rules", () => {
     await locked;
 
     let settled = false;
-    const attempt = bookClass({ id: alice.id, role: "member" }, { classId }).finally(() => (settled = true));
+    const attempt = bookClass({ id: alice.id, role: "member" }, { classId, idempotencyKey: newKey() }).finally(
+      () => (settled = true),
+    );
     await new Promise((r) => setTimeout(r, 400));
-    expect(settled).toBe(false); // blocked on the row lock
-
+    const blocked = !settled; // must be blocked on the row lock
     release();
     await holder;
-    await expect(attempt).resolves.toMatchObject({ status: "booked" });
+    expect(blocked).toBe(true);
+    await expect(attempt).resolves.toMatchObject({ ok: true, data: { status: "booked" } });
   });
 
   it("concurrent bookings for the last seat: exactly one of many succeeds", async () => {
@@ -197,14 +205,14 @@ describe("bookClass rules", () => {
     await Promise.all(extra.map((u) => createActiveMembership(u.id)));
     const contenders = [alice, bob, ...extra];
 
-    const results = await Promise.allSettled(
-      contenders.map((u) => bookClass({ id: u.id, role: "member" }, { classId: lastSeat })),
+    const results = await Promise.all(
+      contenders.map((u) => bookClass({ id: u.id, role: "member" }, { classId: lastSeat, idempotencyKey: newKey() })),
     );
 
-    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
-    const rejected = results.filter((r): r is PromiseRejectedResult => r.status === "rejected");
+    expect(results.filter((r) => r.ok)).toHaveLength(1);
+    const rejected = results.filter((r) => !r.ok);
     expect(rejected).toHaveLength(contenders.length - 1);
-    for (const r of rejected) expect(r.reason).toMatchObject({ status: 409, code: "class_full" });
+    for (const r of rejected) expect(r).toMatchObject({ status: 409, code: "CLASS_FULL" });
 
     const [{ booked }] = await db
       .select({ booked: count() })
@@ -213,14 +221,13 @@ describe("bookClass rules", () => {
     expect(booked).toBe(1);
   });
 
-  it("concurrent double booking by the same member: exactly one succeeds", async () => {
+  it("concurrent double booking by the same member (different keys): exactly one succeeds", async () => {
     const member = { id: alice.id, role: "member" as const };
-    const results = await Promise.allSettled([
-      bookClass(member, { classId }),
-      bookClass(member, { classId }),
+    const results = await Promise.all([
+      bookClass(member, { classId, idempotencyKey: newKey() }),
+      bookClass(member, { classId, idempotencyKey: newKey() }),
     ]);
-    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
-    const rejected = results.find((r): r is PromiseRejectedResult => r.status === "rejected");
-    expect(rejected?.reason).toMatchObject({ status: 409, code: "already_booked" });
+    expect(results.filter((r) => r.ok)).toHaveLength(1);
+    expect(results.find((r) => !r.ok)).toMatchObject({ status: 409, code: "ALREADY_BOOKED" });
   });
 });

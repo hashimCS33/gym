@@ -46,22 +46,79 @@ async function main() {
         { userId: bob.id, plan: "monthly", status: "expired", startsAt: new Date(now - 60 * day), endsAt: new Date(now - 30 * day) },
       ]);
 
-      const [yoga, hiit, spin] = await tx
+      const members = await tx
+        .insert(users)
+        .values(
+          ["Maya", "Theo", "Ines", "Sam", "Noor", "Leo"].map((name) => ({
+            email: `${name.toLowerCase()}@gym.local`,
+            name: `${name} Member`,
+            role: "member" as const,
+            passwordHash,
+          })),
+        )
+        .returning({ id: users.id });
+      await tx.insert(memberships).values(
+        members.map((m) => ({
+          userId: m.id,
+          plan: "monthly",
+          status: "active" as const,
+          startsAt: new Date(now - day),
+          endsAt: new Date(now + 29 * day),
+        })),
+      );
+
+      type Seed = {
+        title: string;
+        type: "strength" | "hiit" | "yoga" | "cycle";
+        room: string;
+        day: number;
+        hour: number;
+        minutes: number;
+        capacity: number;
+      };
+      const plan: Seed[] = [
+        { title: "Morning Yoga", type: "yoga", room: "Studio 2", day: 1, hour: 7, minutes: 60, capacity: 12 },
+        { title: "HIIT", type: "hiit", room: "Studio 1", day: 2, hour: 18, minutes: 45, capacity: 2 },
+        { title: "Spin", type: "cycle", room: "Cycle Room", day: 3, hour: 12, minutes: 45, capacity: 20 },
+        { title: "Barbell Basics", type: "strength", room: "Strength Floor", day: 0, hour: 20, minutes: 60, capacity: 8 },
+        { title: "Power Hour", type: "strength", room: "Strength Floor", day: 1, hour: 18, minutes: 60, capacity: 3 },
+        { title: "Sprint Intervals", type: "hiit", room: "Studio 1", day: 1, hour: 12, minutes: 30, capacity: 4 },
+        { title: "Flow & Mobility", type: "yoga", room: "Studio 2", day: 2, hour: 9, minutes: 60, capacity: 15 },
+        { title: "Climb Ride", type: "cycle", room: "Cycle Room", day: 4, hour: 7, minutes: 45, capacity: 16 },
+        { title: "Kettlebell Complex", type: "strength", room: "Studio 1", day: 5, hour: 10, minutes: 50, capacity: 10 },
+        { title: "Sunday Stretch", type: "yoga", room: "Studio 2", day: 6, hour: 11, minutes: 60, capacity: 20 },
+      ];
+      const classes = await tx
         .insert(gymClasses)
-        .values([
-          { title: "Morning Yoga", coachId: coach.id, startsAt: at(1, 7), endsAt: at(1, 8), capacity: 12 },
-          { title: "HIIT", coachId: coach.id, startsAt: at(2, 18), endsAt: at(2, 19), capacity: 2 },
-          { title: "Spin", coachId: coach.id, startsAt: at(3, 12), endsAt: at(3, 13), capacity: 20 },
-        ])
+        .values(
+          plan.map((c) => {
+            const startsAt = at(c.day, c.hour);
+            return {
+              title: c.title,
+              type: c.type,
+              room: c.room,
+              coachId: coach.id,
+              startsAt,
+              endsAt: new Date(startsAt.getTime() + c.minutes * 60 * 1000),
+              capacity: c.capacity,
+            };
+          }),
+        )
         .returning({ id: gymClasses.id });
+      const [yoga, hiit, spin, , power, sprint] = classes;
 
       await tx.insert(bookings).values([
         { userId: alice.id, classId: yoga.id },
         { userId: alice.id, classId: hiit.id },
         { userId: alice.id, classId: spin.id, status: "cancelled", cancelledAt: new Date() },
+        // "Power Hour": 1 spot left. "Sprint Intervals": full.
+        ...members.slice(0, 2).map((m) => ({ userId: m.id, classId: power.id })),
+        ...members.slice(2, 6).map((m) => ({ userId: m.id, classId: sprint.id })),
       ]);
 
-      console.log(`Seeded users (password "${DEV_PASSWORD}"): ${[admin, coach, alice, bob].map((u) => u.email).join(", ")}`);
+      console.log(
+        `Seeded users (password "${DEV_PASSWORD}"): ${[admin, coach, alice, bob].map((u) => u.email).join(", ")} + 6 members`,
+      );
     });
   } finally {
     await client.end();

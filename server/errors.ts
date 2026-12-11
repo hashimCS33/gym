@@ -24,3 +24,30 @@ export function isUniqueViolation(error: unknown, constraint: string): boolean {
   }
   return false;
 }
+
+/** Postgres SQLSTATE of an error, unwrapping DrizzleQueryError causes. */
+export function pgErrorCode(error: unknown): string | undefined {
+  let current: unknown = error;
+  for (let depth = 0; current && depth < 5; depth++) {
+    const code = (current as { code?: unknown }).code;
+    if (typeof code === "string" && /^[0-9A-Z]{5}$/.test(code)) return code;
+    current = (current as { cause?: unknown }).cause;
+  }
+  return undefined;
+}
+
+/**
+ * Log-safe summary of an unexpected error: name, SQLSTATE and constraint only. Drizzle's error messages
+ * embed the failed query and its parameters (which can include hashes or personal data), so never log them.
+ */
+export function safeErrorSummary(error: unknown): { name: string; pgCode?: string; constraint?: string } {
+  const name = error instanceof Error ? error.name : typeof error;
+  let constraint: string | undefined;
+  let current: unknown = error;
+  for (let depth = 0; current && depth < 5 && !constraint; depth++) {
+    const c = (current as { constraint_name?: unknown }).constraint_name;
+    if (typeof c === "string") constraint = c;
+    current = (current as { cause?: unknown }).cause;
+  }
+  return { name, pgCode: pgErrorCode(error), constraint };
+}

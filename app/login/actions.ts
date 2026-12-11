@@ -5,7 +5,7 @@ import { unstable_rethrow } from "next/navigation";
 import { ZodError } from "zod";
 import { SESSION_COOKIE, SESSION_MAX_AGE, sessionCookieOptions } from "@/server/auth/cookie";
 import { login, logout } from "@/server/auth/service";
-import { AppError } from "@/server/errors";
+import { AppError, safeErrorSummary } from "@/server/errors";
 import { clientIp } from "@/server/http";
 
 export type AuthFormState = { status: "idle" | "signed-in" | "signed-out" | "error"; message?: string };
@@ -29,7 +29,7 @@ export async function loginAction(_prev: AuthFormState, formData: FormData): Pro
     unstable_rethrow(error);
     if (error instanceof AppError) return { status: "error", message: MESSAGES[error.status] ?? "Sign-in failed." };
     if (error instanceof ZodError) return { status: "error", message: "Invalid email or password." };
-    console.error("loginAction failed", error);
+    console.error("loginAction failed", safeErrorSummary(error));
     return { status: "error", message: "Something went wrong." };
   }
 }
