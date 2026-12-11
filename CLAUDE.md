@@ -8,7 +8,9 @@ Next 16: `middleware.ts` is now `proxy.ts`. Read `node_modules/next/dist/docs/` 
 
 Key paths (`@/*` maps to repo root; create missing dirs as needed):
 - `app/` routes, layouts, Server Actions
-- `server/` data access + auth helpers (`requireUser`, `requireRole`); server-only
+- `server/auth/` sessions + RBAC (`requireUser`, `requireRole`; permission map in `permissions.ts`)
+- `server/data/` data access: session user is always the first arg; queries scoped by owner. `server/http.ts` `route()` wraps every Route Handler
+- Tests: `*.test.ts` unit, `*.int.test.ts` integration (needs `pnpm db:up`; `DATABASE_URL_TEST`/`REDIS_URL_TEST`)
 - `db/schema/` Drizzle schema · `drizzle/` generated migrations
 - `env.schema.ts` pure Zod env schema · `env.ts` server-only `getEnv()` (app code reads env only via this)
 - `docs/handoff.md` session handoff log · `docker-compose.yml` local Postgres + Redis (`pnpm db:up`)

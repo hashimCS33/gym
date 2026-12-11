@@ -5,7 +5,8 @@ import { getEnv } from "@/env";
 const globalForRedis = globalThis as unknown as { redis?: Redis };
 
 export const redis = globalForRedis.redis ?? new Redis(getEnv().REDIS_URL, { maxRetriesPerRequest: 3 });
-if (getEnv().NODE_ENV !== "production") globalForRedis.redis = redis;
+// Reuse across dev hot reloads only; tests need a fresh client per test file.
+if (getEnv().NODE_ENV === "development") globalForRedis.redis = redis;
 
 const SEGMENT = /^[a-z0-9_-]+$/i;
 
