@@ -58,6 +58,20 @@ describe("booking Server Actions", () => {
     expect(await bookClassAction({ classId, idempotencyKey: "not-a-uuid" })).toMatchObject({ code: "INVALID_REQUEST" });
   });
 
+  it("reject an oversized bookingId with INVALID_REQUEST before any database work (regression: unbounded string)", async () => {
+    await signIn(alice);
+    const huge = await cancelBookingAction({ bookingId: "x".repeat(100_000), idempotencyKey: newKey() });
+    expect(huge).toEqual({ ok: false, code: "INVALID_REQUEST", status: 400 });
+    // Short malformed ids keep answering NOT_FOUND, like unknown ones.
+    expect(await cancelBookingAction({ bookingId: "not-a-uuid", idempotencyKey: newKey() })).toMatchObject({ code: "NOT_FOUND" });
+
+    // Authentication still comes first: signed out, the same input is UNAUTHENTICATED, not a validation error.
+    signOutLocally();
+    expect(await cancelBookingAction({ bookingId: "x".repeat(100_000), idempotencyKey: newKey() })).toMatchObject({
+      code: "UNAUTHENTICATED",
+    });
+  });
+
   it("IDOR: cancelling another member's booking is NOT_FOUND", async () => {
     await signIn(bob);
     const bobs = await bookClassAction({ classId, idempotencyKey: newKey() });

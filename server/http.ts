@@ -2,7 +2,7 @@ import "server-only";
 import { unstable_rethrow } from "next/navigation";
 import { NextResponse } from "next/server";
 import { ZodError } from "zod";
-import { AppError, forbidden } from "@/server/errors";
+import { AppError, forbidden, safeErrorSummary } from "@/server/errors";
 
 export type IdContext = { params: Promise<{ id: string }> };
 type Handler<C> = (req: Request, ctx: C) => Promise<Response>;
@@ -28,7 +28,7 @@ function assertSameOrigin(req: Request): void {
   if (originHost !== host) throw forbidden();
 }
 
-function toErrorResponse(error: unknown): Response {
+function toErrorResponse(req: Request, error: unknown): Response {
   if (error instanceof AppError) {
     return NextResponse.json({ error: error.code }, { status: error.status, headers: error.headers });
   }
@@ -36,7 +36,8 @@ function toErrorResponse(error: unknown): Response {
     const fields = [...new Set(error.issues.map((i) => i.path.join(".")))];
     return NextResponse.json({ error: "invalid_request", fields }, { status: 400 });
   }
-  console.error("Unhandled route error", error); // details stay server-side
+  // Summary only: Drizzle messages embed the query and its params (hashes, emails). No query string either.
+  console.error("Unhandled route error", { method: req.method, path: new URL(req.url).pathname, ...safeErrorSummary(error) });
   return NextResponse.json({ error: "internal_error" }, { status: 500 });
 }
 
@@ -49,7 +50,7 @@ export function route<C = unknown>(handler: Handler<C>): Handler<C> {
     } catch (error) {
       // Let Next.js control-flow errors through (prerender interrupts, redirect, notFound, dynamic usage).
       unstable_rethrow(error);
-      return toErrorResponse(error);
+      return toErrorResponse(req, error);
     }
   };
 }

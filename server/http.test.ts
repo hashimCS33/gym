@@ -1,3 +1,4 @@
+import { inspect } from "node:util";
 import { redirect } from "next/navigation";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
@@ -35,6 +36,29 @@ describe("route()", () => {
     })(req("GET"), undefined);
     expect(res.status).toBe(500);
     expect(await res.text()).not.toContain("hunter2");
+    spy.mockRestore();
+  });
+
+  it("logs only a safe summary of unexpected errors: no query, params or query string (regression)", async () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const drizzleError = Object.assign(
+      new Error('Failed query: update "users" set "password_hash" = $1 where "email" = $2\nparams: $argon2id$v=19$secret,alice@gym.local'),
+      { cause: { code: "23505", constraint_name: "users_email_lower_uniq", detail: "Key (email)=(alice@gym.local)" } },
+    );
+    const res = await route(async () => {
+      throw drizzleError;
+    })(new Request("http://gym.test/api/x?email=alice@gym.local", { method: "POST", headers: { host: "gym.test" } }), undefined);
+
+    expect(res.status).toBe(500);
+    const logged = inspect(spy.mock.calls, { depth: 10 });
+    expect(logged).not.toMatch(/argon2|Failed query|password_hash|alice@gym\.local|params/);
+    expect(spy).toHaveBeenCalledWith("Unhandled route error", {
+      method: "POST",
+      path: "/api/x",
+      name: "Error",
+      pgCode: "23505",
+      constraint: "users_email_lower_uniq",
+    });
     spy.mockRestore();
   });
 

@@ -35,9 +35,12 @@ export const idempotencyKeySchema = idSchema;
 /** Data-layer input of `bookClass`. The user always comes from the session, never from here. */
 export const bookClassInputSchema = z.strictObject({ classId: idSchema, idempotencyKey: idempotencyKeySchema });
 
-/** Data-layer input of `cancelMyBooking`. A malformed `bookingId` is treated as not found (404), like path ids. */
+/**
+ * Data-layer input of `cancelMyBooking`. A malformed `bookingId` is treated as not found (404), like path ids;
+ * one over 64 characters is not an id at all and is rejected outright (400), before any hashing or queries.
+ */
 export const cancelBookingInputSchema = z.strictObject({
-  bookingId: z.string(),
+  bookingId: z.string().max(64),
   idempotencyKey: idempotencyKeySchema,
 });
 

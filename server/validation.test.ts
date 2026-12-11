@@ -99,6 +99,11 @@ describe("booking mutation input schemas", () => {
     expect(cancelBookingInputSchema.safeParse({ bookingId: 1, idempotencyKey: key }).success).toBe(false);
     expect(cancelBookingInputSchema.safeParse({ bookingId: uuid, idempotencyKey: key, role: "admin" }).success).toBe(false);
   });
+
+  it("cancelBookingInputSchema bounds bookingId at 64 characters (regression: unbounded string)", () => {
+    expect(cancelBookingInputSchema.safeParse({ bookingId: "x".repeat(64), idempotencyKey: key }).success).toBe(true);
+    expect(cancelBookingInputSchema.safeParse({ bookingId: "x".repeat(65), idempotencyKey: key }).success).toBe(false);
+  });
 });
 
 describe("scheduleSearchSchema", () => {

@@ -5,7 +5,7 @@ import { POST as bookingsPOST } from "@/app/api/bookings/route";
 import { db } from "@/db";
 import { bookings, gymClasses, idempotencyKeys } from "@/db/schema";
 import type { BookingResult } from "@/lib/booking-result";
-import { bookClass, cancelMyBooking, getBooking } from "@/server/data/bookings";
+import { BOOKING_TX_CONCURRENCY, bookClass, cancelMyBooking, getBooking } from "@/server/data/bookings";
 import { purgeExpiredIdempotencyKeys } from "@/server/data/idempotency";
 import { BOOKING_MUTATION_LIMIT } from "@/server/rate-limit";
 import { createActiveMembership, createClass, createUser, idCtx, jsonRequest, newKey, signIn, signOutLocally } from "./helpers";
@@ -158,12 +158,18 @@ describe("idempotency", () => {
     const release = await holdClassLock(classId);
     const key = newKey();
     let busy: BookingResult;
+    const started = performance.now();
+    let waitedMs: number;
     try {
-      busy = await bookClass(asMember(alice), { classId, idempotencyKey: key }); // waits lock_timeout (5s)
+      busy = await bookClass(asMember(alice), { classId, idempotencyKey: key }); // waits lock_timeout (2s)
+      waitedMs = performance.now() - started;
     } finally {
       await release();
     }
     expect(busy).toEqual({ ok: false, code: "BUSY", status: 503, retryAfter: 1 });
+    // Regression: lock_timeout was 5s, holding a pooled connection that long per waiter.
+    expect(waitedMs).toBeGreaterThanOrEqual(1_900);
+    expect(waitedMs).toBeLessThan(3_500);
     expect(await keyRows(alice.id)).toBe(0);
     expect(await bookedCount(classId)).toBe(0);
 
@@ -184,6 +190,62 @@ describe("idempotency", () => {
 
     const bad = await bookingsPOST(jsonRequest("POST", "/api/bookings", { classId }, { "idempotency-key": "1" }), undefined);
     expect(bad.status).toBe(400);
+  });
+});
+
+describe("pool protection (regression: lock waits could hold every pooled connection)", () => {
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  it("booking transactions stuck behind a class lock use at most half the pool, so other queries stay fast", async () => {
+    const contenders = 25; // more than DATABASE_POOL_MAX (20) in the integration env
+    const release = await holdClassLock(classId);
+    let pending: Promise<BookingResult[]> | undefined;
+    let readMs: number;
+    try {
+      pending = Promise.all(
+        Array.from({ length: contenders }, () => bookClass(asMember(alice), { classId, idempotencyKey: newKey() })),
+      );
+      await sleep(200); // let the admitted transactions reach the class lock and the rest queue in-process
+      const t0 = performance.now();
+      readMs = await Promise.race([
+        db.select({ id: gymClasses.id }).from(gymClasses).limit(1).then(() => performance.now() - t0),
+        sleep(1_000).then(() => Number.POSITIVE_INFINITY),
+      ]);
+    } finally {
+      await release();
+    }
+    const results = await pending;
+
+    expect(readMs).toBeLessThan(500);
+    expect(results.filter((r) => r.ok)).toHaveLength(1);
+    expect(results.filter((r) => !r.ok && r.code === "ALREADY_BOOKED")).toHaveLength(contenders - 1);
+    expect(await bookedCount(classId)).toBe(1);
+  });
+
+  it("a booking that waits over 1s for a slot gets BUSY without claiming its key; a retry with the key works", async () => {
+    expect(BOOKING_TX_CONCURRENCY).toBe(10); // half of DATABASE_POOL_MAX=20
+    const release = await holdClassLock(classId);
+    let fillers: Promise<BookingResult[]> | undefined;
+    let extra: BookingResult;
+    let waitedMs: number;
+    const key = newKey();
+    try {
+      fillers = Promise.all(
+        Array.from({ length: BOOKING_TX_CONCURRENCY }, () => bookClass(asMember(alice), { classId, idempotencyKey: newKey() })),
+      );
+      const t0 = performance.now();
+      extra = await bookClass(asMember(bob), { classId, idempotencyKey: key });
+      waitedMs = performance.now() - t0;
+    } finally {
+      await release();
+    }
+    await fillers;
+
+    expect(extra).toEqual({ ok: false, code: "BUSY", status: 503, retryAfter: 1 });
+    expect(waitedMs).toBeGreaterThanOrEqual(900);
+    expect(waitedMs).toBeLessThan(1_900);
+    expect(await keyRows(bob.id)).toBe(0);
+    expect(await bookClass(asMember(bob), { classId, idempotencyKey: key })).toMatchObject({ ok: true, status: 201 });
   });
 });
 

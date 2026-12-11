@@ -1,5 +1,5 @@
 import "server-only";
-import { and, eq, lt } from "drizzle-orm";
+import { and, eq, inArray, lt } from "drizzle-orm";
 import { db } from "@/db";
 import type { Tx } from "@/db/client";
 import { idempotencyKeys } from "@/db/schema";
@@ -63,11 +63,29 @@ export async function storeResult(tx: Tx, id: string, result: Success<unknown> |
     .where(eq(idempotencyKeys.id, id));
 }
 
-/** Maintenance job (no session user, not exposed to clients): deletes keys older than 24 hours. */
-export async function purgeExpiredIdempotencyKeys(now: Date = new Date()): Promise<number> {
-  const deleted = await db
-    .delete(idempotencyKeys)
-    .where(lt(idempotencyKeys.createdAt, new Date(now.getTime() - IDEMPOTENCY_TTL_MS)))
-    .returning({ id: idempotencyKeys.id });
-  return deleted.length;
+/**
+ * Maintenance job (no session user, not exposed to clients; scheduled by `server/jobs/idempotency-purge.ts`):
+ * deletes keys older than 24 hours in batches, so one run never holds long locks or returns huge result sets.
+ * Expired rows are never in flight (claims are fresh rows), so this cannot race a booking transaction.
+ */
+export async function purgeExpiredIdempotencyKeys(
+  now: Date = new Date(),
+  { batchSize = 1_000 }: { batchSize?: number } = {},
+): Promise<number> {
+  if (Number.isNaN(now.getTime())) throw new Error("purgeExpiredIdempotencyKeys: invalid time");
+  const cutoff = new Date(now.getTime() - IDEMPOTENCY_TTL_MS);
+  let total = 0;
+  for (;;) {
+    const expired = db
+      .select({ id: idempotencyKeys.id })
+      .from(idempotencyKeys)
+      .where(lt(idempotencyKeys.createdAt, cutoff))
+      .limit(batchSize);
+    const deleted = await db
+      .delete(idempotencyKeys)
+      .where(inArray(idempotencyKeys.id, expired))
+      .returning({ id: idempotencyKeys.id });
+    total += deleted.length;
+    if (deleted.length < batchSize) return total;
+  }
 }

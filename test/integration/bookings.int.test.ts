@@ -69,7 +69,11 @@ describe("IDOR: bookings and memberships are scoped to their owner", () => {
     await signIn(alice);
     expect((await getBookingReq("not-a-uuid")).status).toBe(404);
     expect((await cancel("1 OR 1=1")).status).toBe(404);
+    expect((await cancel("a".repeat(300))).status).toBe(404); // over the 64-char input bound: still 404 on a path id
     expect((await getMembershipReq("../x")).status).toBe(404);
+
+    signOutLocally();
+    expect((await cancel("a".repeat(300))).status).toBe(401); // authentication before any id parsing
   });
 
   it("listMyBookings returns only the caller's bookings, without sensitive columns", async () => {
