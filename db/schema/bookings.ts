@@ -1,7 +1,7 @@
 import { sql } from "drizzle-orm";
 import { check, index, pgTable, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 import { timestamps, timestamptz } from "./columns";
-import { bookingStatus } from "./enums";
+import { attendanceStatus, bookingCancellationSource, bookingStatus } from "./enums";
 import { gymClasses } from "./gym-classes";
 import { users } from "./users";
 
@@ -17,6 +17,11 @@ export const bookings = pgTable(
       .references(() => gymClasses.id, { onDelete: "cascade" }),
     status: bookingStatus("status").notNull().default("booked"),
     cancelledAt: timestamptz("cancelled_at"),
+    /** Who released the seat; null on legacy rows (= the member). */
+    cancellationSource: bookingCancellationSource("cancellation_source"),
+    attendance: attendanceStatus("attendance"),
+    attendanceMarkedAt: timestamptz("attendance_marked_at"),
+    attendanceMarkedBy: uuid("attendance_marked_by").references(() => users.id, { onDelete: "set null" }),
     ...timestamps,
   },
   (t) => [
@@ -27,5 +32,6 @@ export const bookings = pgTable(
       "bookings_cancelled_at_matches_status",
       sql`(${t.status} = 'cancelled') = (${t.cancelledAt} IS NOT NULL)`,
     ),
+    check("bookings_attendance_only_when_booked", sql`${t.attendance} IS NULL OR ${t.status} = 'booked'`),
   ],
 );

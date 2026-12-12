@@ -161,3 +161,20 @@ describe("<BookButton> maps every result to one state", () => {
     expect(bookClassAction).not.toHaveBeenCalled();
   });
 });
+
+describe("<BookButton> cancelled classes", () => {
+  it("CLASS_CANCELLED (cancelled while the page was open) → a disabled Cancelled button and a note", async () => {
+    const user = userEvent.setup();
+    bookClassAction.mockResolvedValue(fail("CLASS_CANCELLED"));
+    render(<BookButton classId={CLASS_ID} initialState="available" />);
+    await user.click(screen.getByRole("button", { name: "Book" }));
+    expect(await screen.findByRole("button", { name: "Cancelled" })).toHaveProperty("disabled", true);
+    expect(screen.getByRole("status").textContent).toMatch(/cancelled by the gym/i);
+  });
+
+  it("a class the server already knows is cancelled renders Cancelled without any request", () => {
+    render(<BookButton classId={CLASS_ID} initialState="cancelled" />);
+    expect(screen.getByRole("button", { name: "Cancelled" })).toHaveProperty("disabled", true);
+    expect(bookClassAction).not.toHaveBeenCalled();
+  });
+});

@@ -25,6 +25,8 @@ async function runBookingMutation(op: (user: SessionUser) => Promise<BookingResu
   } catch (error) {
     unstable_rethrow(error);
     if (error instanceof AppError && error.status === 401) return fail("UNAUTHENTICATED");
+    // e.g. a temporary-password session (403 password_change_required): fail closed, nothing was changed.
+    if (error instanceof AppError && error.status === 403) return fail("FORBIDDEN");
     if (error instanceof ZodError) return fail("INVALID_REQUEST");
     console.error("booking action failed", safeErrorSummary(error));
     return fail("INTERNAL_ERROR");

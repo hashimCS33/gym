@@ -56,7 +56,7 @@ export async function claimKey(
 }
 
 /** Saves the final result on the claimed row; commits together with the booking change. */
-export async function storeResult(tx: Tx, id: string, result: Success<unknown> | Failure): Promise<void> {
+export async function storeResult(tx: Tx, id: string, result: { ok: boolean; status: number }): Promise<void> {
   await tx
     .update(idempotencyKeys)
     .set({ responseStatus: result.status, responseBody: result })

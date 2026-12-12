@@ -1,9 +1,10 @@
 import { count, eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 import { db } from "@/db";
-import { idempotencyKeys } from "@/db/schema";
+import { idempotencyKeys, memberships } from "@/db/schema";
 import { purgeExpiredIdempotencyKeys } from "@/server/data/idempotency";
 import { PURGE_LOCK_KEY, PURGE_LOCK_TTL_SECONDS, runIdempotencyPurge } from "@/server/jobs/idempotency-purge";
+import { MEMBERSHIP_EXPIRY_LOCK_KEY, MEMBERSHIP_RESUME_LOCK_KEY, runMembershipMaintenance } from "@/server/jobs/membership-maintenance";
 import { redis } from "@/server/redis";
 import { createUser, newKey } from "./helpers";
 
@@ -67,5 +68,24 @@ describe("runIdempotencyPurge (scheduled job)", () => {
   it("releases the lock when the purge fails, so the next tick can retry", async () => {
     await expect(runIdempotencyPurge(new Date(Number.NaN))).rejects.toThrow();
     expect(await redis.exists(PURGE_LOCK_KEY)).toBe(0);
+  });
+});
+
+describe("runMembershipMaintenance (scheduled job)", () => {
+  it("expires and resumes once per window across instances, each under its own namespaced lock", async () => {
+    const now = Date.now();
+    await db.insert(memberships).values([
+      { userId, plan: "m", status: "active", startsAt: new Date(now - 40 * 24 * HOUR), endsAt: new Date(now - HOUR) },
+    ]);
+    expect(await runMembershipMaintenance(new Date(now))).toEqual({ resumed: { ran: true, changed: 0 }, expired: { ran: true, changed: 1 } });
+    expect(MEMBERSHIP_EXPIRY_LOCK_KEY).toBe("app:jobs:membership-expiry");
+    expect(MEMBERSHIP_RESUME_LOCK_KEY).toBe("app:jobs:membership-resume");
+    for (const key of [MEMBERSHIP_EXPIRY_LOCK_KEY, MEMBERSHIP_RESUME_LOCK_KEY]) expect(await redis.ttl(key)).toBeGreaterThan(0);
+    expect(await runMembershipMaintenance(new Date(now))).toEqual({ resumed: { ran: false, changed: 0 }, expired: { ran: false, changed: 0 } });
+  });
+
+  it("releases its lock when a run fails, so the next tick can retry", async () => {
+    await expect(runMembershipMaintenance(new Date(Number.NaN))).rejects.toThrow();
+    expect(await redis.exists(MEMBERSHIP_RESUME_LOCK_KEY)).toBe(0);
   });
 });

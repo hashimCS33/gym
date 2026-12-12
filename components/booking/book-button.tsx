@@ -9,7 +9,7 @@ import { fail, isTerminal, type BookingResult } from "@/lib/booking-result";
 import { useToast } from "./toast";
 
 /** What the server knows when it renders the page. Seat counts never change optimistically. */
-export type BookState = "available" | "booked" | "full" | "started" | "no-membership";
+export type BookState = "available" | "booked" | "full" | "started" | "no-membership" | "cancelled";
 
 type View = BookState | "pending" | "retry" | "unavailable";
 
@@ -72,6 +72,10 @@ export function BookButton({
         return say("Someone took the last spot. No booking was made.", "warn");
       case "CLASS_STARTED":
         return setOutcome("started");
+      case "CLASS_CANCELLED":
+        setOutcome("cancelled");
+        router.refresh();
+        return say("This class was cancelled by the gym. No booking was made.", "neutral");
       case "FORBIDDEN":
         return setOutcome("no-membership");
       case "NOT_FOUND":
@@ -160,6 +164,13 @@ export function BookButton({
       control = (
         <button type="button" disabled className={`${styles.muted} ${width}`}>
           Class started
+        </button>
+      );
+      break;
+    case "cancelled":
+      control = (
+        <button type="button" disabled className={`${styles.muted} ${width}`}>
+          Cancelled
         </button>
       );
       break;

@@ -1,16 +1,15 @@
 import "server-only";
-import { and, count, desc, eq, gt, lte, sql, type SQL } from "drizzle-orm";
-import { db, dbPoolMax } from "@/db";
+import { and, count, desc, eq, gt, lte, type SQL } from "drizzle-orm";
+import { db } from "@/db";
 import type { Tx } from "@/db/client";
 import { bookings, gymClasses, memberships, users } from "@/db/schema";
 import { fail, ok, type BookingDto, type BookingResult } from "@/lib/booking-result";
 import { assertCanAny, can } from "@/server/auth/permissions";
 import type { SessionUser } from "@/server/auth/session";
-import { createLimiter, QUEUE_FULL, QUEUE_TIMEOUT } from "@/server/concurrency";
-import { isUniqueViolation, notFound, pgErrorCode, safeErrorSummary } from "@/server/errors";
-import { requestHash, type IdempotencyScope } from "@/server/request-hash";
+import { isUniqueViolation, notFound } from "@/server/errors";
+import type { IdempotencyScope } from "@/server/request-hash";
 import { bookClassInputSchema, cancelBookingInputSchema, idSchema, parseIdOr404 } from "@/server/validation";
-import { claimKey, storeResult } from "./idempotency";
+import { LOCKING_TX_CONCURRENCY, withIdempotentTx } from "./idempotent-tx";
 
 const bookingColumns = {
   id: bookings.id,
@@ -46,6 +45,7 @@ export async function listMyBookings(user: SessionUser) {
   return db
     .select({
       ...bookingColumns,
+      cancellationSource: bookings.cancellationSource,
       classTitle: gymClasses.title,
       classStartsAt: gymClasses.startsAt,
       classEndsAt: gymClasses.endsAt,
@@ -73,71 +73,22 @@ export async function getBooking(user: SessionUser, bookingId: unknown) {
   return row;
 }
 
-/**
- * Booking transactions may wait on a hot class row lock. Cap how many hold a pooled connection at once
- * (half the pool), so a burst on one class cannot starve every other query in this process. Callers
- * beyond the cap wait in-process for at most 1s, then get BUSY (retryable with the same key).
- */
-export const BOOKING_TX_CONCURRENCY = Math.max(1, Math.floor(dbPoolMax / 2));
-const bookingTxLimiter = createLimiter({ max: BOOKING_TX_CONCURRENCY, maxWaitMs: 1_000, maxQueue: 200 });
+/** Kept for callers and tests: booking mutations share the process-wide locking-transaction cap. */
+export const BOOKING_TX_CONCURRENCY = LOCKING_TX_CONCURRENCY;
 
-/** lock_not_available, query_canceled (statement_timeout), deadlock_detected, serialization_failure. */
-const TRANSIENT_PG_CODES = new Set(["55P03", "57014", "40P01", "40001"]);
-
-/**
- * Runs one idempotent booking mutation in a single READ COMMITTED transaction:
- * claim the key → `work` (which locks the class row, then touches bookings) → store the result → commit.
- *
- * - Replays return the stored result without doing any work; a key reused with another payload is 422.
- * - Business rejections are returned (not thrown), so they commit with their stored response and replay.
- * - Unexpected errors roll everything back, including the key, so the client can retry with it.
- *   Lock/statement timeouts and deadlocks become `BUSY` (503, Retry-After); anything else is rethrown.
- * - At most BOOKING_TX_CONCURRENCY of these transactions run per process; the rest wait ≤1s, then `BUSY`.
- *
- * Lock order on every path: idempotency key → class row (FOR UPDATE) → booking rows. Same-key requests
- * serialize on the key; different keys for one class serialize on the class row; no cycle is possible.
- */
-async function withIdempotentTx(
+/** Booking mutations: idempotency key → class row (FOR UPDATE) → booking rows (see `withIdempotentTx`). */
+function bookingTx(
   user: SessionUser,
   scope: IdempotencyScope,
   key: string,
   payload: Record<string, string>,
   work: (tx: Tx) => Promise<BookingResult>,
 ): Promise<BookingResult> {
-  const hash = requestHash(scope, payload);
-  try {
-    const outcome = await bookingTxLimiter.run(() =>
-      db.transaction(
-        async (tx) => {
-          // Fail fast with BUSY instead of holding connections (SET takes no bind parameters, so literals).
-          await tx.execute(sql`SET LOCAL lock_timeout = '2s'`);
-          await tx.execute(sql`SET LOCAL statement_timeout = '5s'`);
-
-          const claim = await claimKey(tx, { userId: user.id, scope, key, hash });
-          if (claim.kind === "replay") return claim.result as BookingResult;
-          if (claim.kind === "mismatch") return fail("IDEMPOTENCY_MISMATCH");
-          if (claim.kind === "in-flight") return fail("BUSY", 1);
-
-          const result = await work(tx);
-          await storeResult(tx, claim.id, result);
-          return result;
-        },
-        { isolationLevel: "read committed" },
-      ),
-    );
-    if (outcome === QUEUE_TIMEOUT || outcome === QUEUE_FULL) {
-      console.warn(`booking ${scope} not admitted (${outcome === QUEUE_FULL ? "queue full" : "queue timeout"})`);
-      return fail("BUSY", 1);
-    }
-    return outcome;
-  } catch (error) {
-    const code = pgErrorCode(error);
-    if (code && TRANSIENT_PG_CODES.has(code)) {
-      console.warn(`booking ${scope} rolled back (transient)`, safeErrorSummary(error));
-      return fail("BUSY", 1);
-    }
-    throw error;
-  }
+  return withIdempotentTx(user, scope, key, payload, work, {
+    busy: () => fail("BUSY", 1),
+    mismatch: () => fail("IDEMPOTENCY_MISMATCH"),
+    label: `booking ${scope}`,
+  });
 }
 
 /**
@@ -148,14 +99,10 @@ export async function bookClass(user: SessionUser, input: unknown): Promise<Book
   if (!can(user.role, "booking:create:own")) return fail("FORBIDDEN");
   const { classId, idempotencyKey } = bookClassInputSchema.parse(input);
 
-  return withIdempotentTx(user, "booking.create", idempotencyKey, { classId }, async (tx) => {
-    const [gymClass] = await tx
-      .select({ id: gymClasses.id, startsAt: gymClasses.startsAt, capacity: gymClasses.capacity })
-      .from(gymClasses)
-      .where(eq(gymClasses.id, classId))
-      .for("update");
-    if (!gymClass) return fail("NOT_FOUND");
-
+  return bookingTx(user, "booking.create", idempotencyKey, { classId }, async (tx) => {
+    // Lock order: membership (FOR SHARE) before the class row. A pause, cancellation or deactivation holds the
+    // membership FOR NO KEY UPDATE while it releases bookings, so a booking can neither slip in during that
+    // nor commit after it; once it commits, this re-reads the row and finds it no longer active.
     const now = new Date();
     const [membership] = await tx
       .select({ id: memberships.id })
@@ -168,8 +115,19 @@ export async function bookClass(user: SessionUser, input: unknown): Promise<Book
           gt(memberships.endsAt, now),
         ),
       )
-      .limit(1);
+      .limit(1)
+      .for("share");
+
+    const [gymClass] = await tx
+      .select({ id: gymClasses.id, startsAt: gymClasses.startsAt, capacity: gymClasses.capacity, cancelledAt: gymClasses.cancelledAt })
+      .from(gymClasses)
+      .where(eq(gymClasses.id, classId))
+      .for("update");
+    // Same result order as before: an unknown class is NOT_FOUND even without a membership.
+    if (!gymClass) return fail("NOT_FOUND");
     if (!membership) return fail("FORBIDDEN");
+    // Under the class lock: `cancelClass` holds it while cancelling, so no booking commits after it.
+    if (gymClass.cancelledAt) return fail("CLASS_CANCELLED");
 
     if (gymClass.startsAt <= now) return fail("CLASS_STARTED");
 
@@ -213,7 +171,7 @@ export async function cancelMyBooking(user: SessionUser, input: unknown): Promis
   if (!idSchema.safeParse(bookingId).success) return fail("NOT_FOUND");
   const scope = bookingScope(user, bookingId, "booking:cancel:any");
 
-  return withIdempotentTx(user, "booking.cancel", idempotencyKey, { bookingId }, async (tx) => {
+  return bookingTx(user, "booking.cancel", idempotencyKey, { bookingId }, async (tx) => {
     // Unlocked read of the (immutable) class id, so the class row can be locked first.
     const [target] = await tx.select({ classId: bookings.classId }).from(bookings).where(scope).limit(1);
     if (!target) return fail("NOT_FOUND");

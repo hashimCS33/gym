@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, eq, gte, lt, sql, type SQL } from "drizzle-orm";
+import { and, asc, eq, gte, isNull, lt, sql, type SQL } from "drizzle-orm";
 import { db } from "@/db";
 import { bookings, gymClasses, users, type ClassType } from "@/db/schema";
 import { assertCanAny, can } from "@/server/auth/permissions";
@@ -16,6 +16,8 @@ const classColumns = {
   capacity: gymClasses.capacity,
   type: gymClasses.type,
   room: gymClasses.room,
+  cancelledAt: gymClasses.cancelledAt,
+  cancelReason: gymClasses.cancelReason,
 };
 
 export async function createClass(user: SessionUser, input: unknown) {
@@ -29,7 +31,7 @@ export async function createClass(user: SessionUser, input: unknown) {
     const [coach] = await tx
       .select({ id: users.id })
       .from(users)
-      .where(and(eq(users.id, data.coachId), eq(users.role, "coach")))
+      .where(and(eq(users.id, data.coachId), eq(users.role, "coach"), isNull(users.deactivatedAt)))
       .for("share");
     if (!coach) throw new AppError(422, "invalid_coach");
 

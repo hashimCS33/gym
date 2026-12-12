@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, eq, gt, inArray, or } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNull, or } from "drizzle-orm";
 import { db } from "@/db";
 import { gymClasses, users, type Role } from "@/db/schema";
 import { revokeAllUserDevices } from "@/server/auth/device";
@@ -7,22 +7,49 @@ import { hashPassword, verifyPassword } from "@/server/auth/password";
 import { assertCanAny } from "@/server/auth/permissions";
 import type { SessionUser } from "@/server/auth/session";
 import { createSession, revokeAllUserSessions } from "@/server/auth/session-store";
-import { reauthRequired, verifyStepUp } from "@/server/auth/step-up";
-import { AppError, forbidden, notFound } from "@/server/errors";
+import { reauthRequired, STEP_UP_MAX_ATTEMPTS, STEP_UP_WINDOW_SECONDS, verifyStepUp } from "@/server/auth/step-up";
+import { consumeRateLimit } from "@/server/rate-limit";
+import { AppError, forbidden, notFound, unauthenticated } from "@/server/errors";
 import { changePasswordSchema, parseIdOr404, setRoleSchema } from "@/server/validation";
 
-/** Changes the caller's password, revokes ALL their sessions and returns a fresh token for this client. */
+/** The caller's own name, email, phone and role, for /account. Scoped to the session user only. */
+export async function getMyProfile(user: SessionUser) {
+  const [row] = await db
+    .select({ id: users.id, name: users.name, email: users.email, phone: users.phone, role: users.role })
+    .from(users)
+    .where(eq(users.id, user.id))
+    .limit(1);
+  if (!row) throw unauthenticated();
+  return row;
+}
+
+/**
+ * Changes the caller's password, revokes ALL their sessions and devices and returns a fresh token for this
+ * client. Wrong current passwords count against the step-up limit (5 / 15 min), so a stolen session cannot
+ * use this to guess the password. Also completes a staff-issued temporary password: the flag and expiry are
+ * cleared, the new password must differ from the temporary one, and the fresh session is unflagged.
+ */
 export async function changeMyPassword(user: SessionUser, input: unknown): Promise<string> {
   assertCanAny(user.role, "account:password:own");
   const { currentPassword, newPassword } = changePasswordSchema.parse(input);
+  const limit = await consumeRateLimit("stepup", user.id, STEP_UP_MAX_ATTEMPTS, STEP_UP_WINDOW_SECONDS);
+  if (!limit.allowed) throw new AppError(429, "too_many_attempts", { "Retry-After": String(limit.retryAfter) });
 
-  const [row] = await db.select({ passwordHash: users.passwordHash }).from(users).where(eq(users.id, user.id)).limit(1);
+  const [row] = await db
+    .select({ passwordHash: users.passwordHash, mustChangePassword: users.mustChangePassword })
+    .from(users)
+    .where(eq(users.id, user.id))
+    .limit(1);
   if (!row) throw notFound();
   if (!(await verifyPassword(row.passwordHash, currentPassword))) throw new AppError(403, "invalid_credentials");
+  if (row.mustChangePassword && newPassword === currentPassword) throw new AppError(422, "password_reused");
 
-  await db.update(users).set({ passwordHash: await hashPassword(newPassword) }).where(eq(users.id, user.id));
+  await db
+    .update(users)
+    .set({ passwordHash: await hashPassword(newPassword), mustChangePassword: false, passwordExpiresAt: null })
+    .where(eq(users.id, user.id));
   await Promise.all([revokeAllUserSessions(user.id), revokeAllUserDevices(user.id)]);
-  return createSession(user);
+  return createSession({ id: user.id, role: user.role });
 }
 
 /** Granting or removing admin is high impact: it needs the acting admin's password (step-up). */
@@ -67,7 +94,7 @@ export async function setUserRole(admin: SessionUser, userId: unknown, input: un
       const [upcoming] = await tx
         .select({ id: gymClasses.id })
         .from(gymClasses)
-        .where(and(eq(gymClasses.coachId, id), gt(gymClasses.endsAt, new Date())))
+        .where(and(eq(gymClasses.coachId, id), gt(gymClasses.endsAt, new Date()), isNull(gymClasses.cancelledAt)))
         .limit(1);
       if (upcoming) throw new AppError(409, "coach_has_upcoming_classes");
     }

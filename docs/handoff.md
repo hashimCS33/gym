@@ -1,5 +1,33 @@
 # Handoff Log
 
+## 2026-12-12 · feat/phase-3-staff-class-ops (Phase 3a + 3b, uncommitted on `d39efc3`)
+**Summary**
+- 3a · `staff` role (front desk) + `/staff` area: member directory (search `/`, status filter, keyset 50), create account with one-time 16-char temporary password (72 h, forced change, never stored/replayed), edit details, reset password (step-up for coach/staff targets), admin deactivate/reactivate.
+- 3a · Membership plans (admin `/staff/plans`) and lifecycle: sell / renew / pause (releases future bookings) / resume (end date shifts) / cancel; hourly expiry + auto-resume job; every change audited (`/staff/audit`, admin). `/account` + `/account/password`; login goes to each role's home.
+- 3b · Admin `/staff/classes`: create (or weekly series 2–12), edit (capacity ≥ booked), cancel with reason (bookings → "Cancelled by the gym"; `bookClass` → `CLASS_CANCELLED`). `/coach`: rosters + Attended/No-show (15 min before → 24 h after, optimistic with rollback). `/staff/check-in` (one field, Enter; typed denials) and `/staff` overview tiles.
+- Lock order kept everywhere (user → membership → class asc → bookings); 200-op mixed stress has no deadlock; Phase 2 race suites 3× green.
+
+**Files/areas changed:** `db/schema/*` (+`membership-plans`, `audit-events`, `check-ins`), `server/auth/{permissions,session*,page-guard,service,temp-password}.ts`, `server/data/{idempotent-tx,ops-tx,scope,members,membership-lifecycle,membership-jobs,plans,audit,class-ops,attendance,check-ins,ops,bookings,classes,users,memberships}.ts`, `server/{ops-boundary,page-data,rate-limit,validation,errors}.ts`, `server/jobs/membership-maintenance.ts`, `instrumentation.ts`, `lib/{ops-result,ops-messages,home,audit-labels,attendance,class-series,gym-time}.ts`, `app/(staff)/**`, `app/(coach)/**`, `app/account/**`, `app/login/*`, `app/(member)/{bookings,classes/[id],layout}`, `components/{staff,coach,account}/**`, `components/{membership,main-nav}.tsx`, booking/schedule components, `db/seed.ts`, tests.
+**Migrations:** y · `0002_staff_memberships`, `0003_class_ops_attendance` (both generated; additive except the one-current-membership index swap; preflight 0 conflicts) · **Env vars added:** none
+**Gate results (working tree):** lint ✅ · typecheck ✅ · test ✅ (50 files, 449/449, +231) · build ✅ (no warnings) · `pnpm audit --prod` ✅ (0) · `db:generate` no changes
+**Verified:** new tests red first; mutations killed: redaction, IDOR scope ×2, `recordAudit`, membership `FOR SHARE` (gated pause race), check-in row lock, `CLASS_CANCELLED`, cancelled-class coach check, deactivated coach. Edge headless on `next start` (fresh DB `gym_preview_p3`): all role pages 0 console/CSP errors, no horizontal scroll at 390/1280; flows: desk creates account → member forced to change password → books; sell, pause, check-in (denied/ok/repeat/no match), admin cancels class, coach marks attendance, audit shows all.
+**Existing tests:** additions only, except `instrumentation.test.ts` (job-count assertion → lookup by name, ruled).
+
+**Manual test checklist** (`pnpm db:migrate && pnpm db:seed` on a fresh DB; password `gym-dev-password`; pat = `PENDINGPASSWD234`)
+- [ ] desk@ → lands on `/staff`; `/staff/members/new` creates "Nina" → password shown once with Copy; reload → gone; same email again → "Another account already uses this email"
+- [ ] Sign in as Nina with it → `/account/password` only (other URLs redirect); same password as new → refused; new password → `/schedule`, book a class
+- [ ] desk@ → bob → Sell Monthly → bob books within a minute; alice → Pause (panel says "Releases N upcoming bookings") → alice sees "Paused until …" and Past labels "Membership paused"; Resume moves the end date; Keep never sends anything
+- [ ] `/staff/check-in`: `alice@gym.local` + Enter → orange "Not checked in · Membership paused until …"; bob → lime; again → "Already checked in"; `zz` → no match; `stella` → expired; deactivated member → deactivated
+- [ ] admin@ → `/staff/classes`: add class repeating 4 weeks; edit capacity below booked → refused; cancel with reason → alice sees struck-through class "Cancelled by the gym", Book shows Cancelled
+- [ ] coach@ → `/coach`: Lunch Strength toggles work; a later class shows "Attendance opens 15 minutes before"
+- [ ] admin@ → `/staff/plans` edit/archive/restore; `/staff/audit` filters; reset Cory Coach's password asks for your password; deactivate Cory with upcoming classes → refused
+- [ ] Denied: desk@ → `/staff/plans`, `/staff/audit`, `/staff/classes` → 404; alice/coach → `/staff` → 404; alice → `/coach` → 404; desk@ → `/staff/members/<admin id>` → 404; malformed id → 404
+- [ ] Empty states: search with no match; member without memberships; coach with no classes; plan list empty (archive all, then New plan)
+
+**Security audit (branch working tree):** no Critical/High/Medium. Low: admin can change a coach/staff email without step-up (no email-based reset exists, audited); each check-in denial writes an audit row (bounded by 120/min per desk).
+**Known issues / TODO:** out-of-role pages render the 404 page with HTTP 200 (streamed after the PPR shell, like `/classes/<bad id>`); membership price shown in USD (no currency snapshot); series step exactly 7×24 h (gym zone is UTC); login page no longer has a Sign out button (it's on `/account` and the staff rail). Rulings: `.superpowers/sdd/…/progress.md` (git-ignored). Nothing committed or pushed.
+**Next steps:** review the diff; commit on `feat/phase-3-staff-class-ops` (e.g. `feat(staff): …`, `feat(classes): …`, `test: …`), push, open PR. Phase 4 not started.
+
 ## 2026-12-12 · fix/security-followups (Phase 3.0, uncommitted on `0550a49`)
 **Summary** (closes the open Phase 1/2 findings, plus a login race found in the Phase 3 review)
 - M · `clientIp()` honours `TRUSTED_PROXY_HOPS` (0–5, default 1 = previous behaviour): the Nth entry from the right; 0 ignores XFF.

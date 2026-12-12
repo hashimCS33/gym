@@ -4,9 +4,11 @@ import { parseEnv } from "../env.schema";
 import { hashPassword } from "../server/auth/password";
 import { safeErrorSummary } from "../server/errors";
 import { createDb } from "./client";
-import { bookings, gymClasses, memberships, users } from "./schema";
+import { bookings, gymClasses, membershipPlans, memberships, users } from "./schema";
 
 const DEV_PASSWORD = "gym-dev-password"; // dev only, printed below
+/** Dev-only temporary password of the seeded "pending" member (must be changed at first login). */
+const DEV_TEMP_PASSWORD = "PENDINGPASSWD234";
 
 async function main() {
   const env = parseEnv(process.env);
@@ -32,19 +34,41 @@ async function main() {
     };
 
     await db.transaction(async (tx) => {
-      const [admin, coach, alice, bob] = await tx
+      const [admin, coach, alice, bob, desk, stella, pat] = await tx
         .insert(users)
         .values([
           { email: "admin@gym.local", name: "Ada Admin", role: "admin", passwordHash },
           { email: "coach@gym.local", name: "Cory Coach", role: "coach", passwordHash },
           { email: "alice@gym.local", name: "Alice Member", role: "member", passwordHash },
           { email: "bob@gym.local", name: "Bob Member", role: "member", passwordHash },
+          { email: "desk@gym.local", name: "Dana Desk", role: "staff", passwordHash, phone: "+15550100100" },
+          { email: "stella@gym.local", name: "Stella Stale", role: "member", passwordHash },
+          {
+            email: "pat@gym.local",
+            name: "Pat Pending",
+            role: "member",
+            passwordHash: await hashPassword(DEV_TEMP_PASSWORD),
+            mustChangePassword: true,
+            passwordExpiresAt: new Date(now + 72 * 60 * 60 * 1000),
+          },
         ])
         .returning({ id: users.id, email: users.email });
 
+      const [monthly] = await tx
+        .insert(membershipPlans)
+        .values([
+          { code: "monthly", name: "Monthly", durationDays: 30, priceCents: 4900 },
+          { code: "quarterly", name: "Quarterly", durationDays: 90, priceCents: 12900 },
+          { code: "annual", name: "Annual", durationDays: 365, priceCents: 44900 },
+          { code: "summer-2026", name: "Summer 2026", durationDays: 60, priceCents: 7900, isActive: false },
+        ])
+        .returning({ id: membershipPlans.id });
+
       await tx.insert(memberships).values([
-        { userId: alice.id, plan: "monthly", status: "active", startsAt: new Date(now - 7 * day), endsAt: new Date(now + 23 * day) },
+        { userId: alice.id, plan: "Monthly", planId: monthly.id, priceCents: 4900, status: "active", startsAt: new Date(now - 7 * day), endsAt: new Date(now + 23 * day) },
         { userId: bob.id, plan: "monthly", status: "expired", startsAt: new Date(now - 60 * day), endsAt: new Date(now - 30 * day) },
+        // Still marked active a day after it ended (the hourly job has not run): selling to Stella expires it.
+        { userId: stella.id, plan: "Monthly", planId: monthly.id, priceCents: 4900, status: "active", startsAt: new Date(now - 31 * day), endsAt: new Date(now - day) },
       ]);
 
       const members = await tx
@@ -117,8 +141,33 @@ async function main() {
         ...members.slice(2, 6).map((m) => ({ userId: m.id, classId: sprint.id })),
       ]);
 
+      // Class operations: one class under way (attendance open for the coach) and one cancelled by the gym.
+      const [live, cancelled] = await tx
+        .insert(gymClasses)
+        .values([
+          { title: "Lunch Strength", type: "strength", room: "Strength Floor", coachId: coach.id, startsAt: new Date(now - 10 * 60 * 1000), endsAt: new Date(now + 50 * 60 * 1000), capacity: 10 },
+          {
+            title: "Late Spin",
+            type: "cycle",
+            room: "Cycle Room",
+            coachId: coach.id,
+            startsAt: at(2, 20),
+            endsAt: new Date(at(2, 20).getTime() + 45 * 60 * 1000),
+            capacity: 16,
+            cancelledAt: new Date(),
+            cancelReason: "Instructor away",
+          },
+        ])
+        .returning({ id: gymClasses.id });
+      await tx.insert(bookings).values([
+        { userId: alice.id, classId: live.id },
+        ...members.slice(0, 3).map((m) => ({ userId: m.id, classId: live.id })),
+        { userId: alice.id, classId: cancelled.id, status: "cancelled", cancelledAt: new Date(), cancellationSource: "class_cancelled" },
+      ]);
+
       console.log(
-        `Seeded users (password "${DEV_PASSWORD}"): ${[admin, coach, alice, bob].map((u) => u.email).join(", ")} + 6 members`,
+        `Seeded users (password "${DEV_PASSWORD}"): ${[admin, desk, coach, alice, bob, stella].map((u) => u.email).join(", ")} + 6 members; ` +
+          `${pat.email} has the temporary password "${DEV_TEMP_PASSWORD}"`,
       );
     });
   } finally {

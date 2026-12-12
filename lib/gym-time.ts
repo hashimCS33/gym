@@ -41,6 +41,15 @@ function startOfDay(key: string, timeZone: string): Date {
   return new Date(guess - zoneOffset(new Date(first), timeZone));
 }
 
+/** The instant of `HH:MM` on a zone-local day (e.g. a class start entered at the desk). */
+export function zonedTime(key: string, hhmm: string, timeZone = GYM_TIME_ZONE): Date {
+  const [h, m] = hhmm.split(":").map(Number);
+  const [y, mo, d] = key.split("-").map(Number);
+  const guess = Date.UTC(y, mo - 1, d, h, m);
+  const first = guess - zoneOffset(new Date(guess), timeZone);
+  return new Date(guess - zoneOffset(new Date(first), timeZone));
+}
+
 /** `[from, to)` covering one zone-local day. */
 export function dayRange(key: string, timeZone = GYM_TIME_ZONE): { from: Date; to: Date } {
   const [y, m, d] = key.split("-").map(Number);
