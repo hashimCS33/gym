@@ -204,8 +204,8 @@ export async function bookClass(user: SessionUser, input: unknown): Promise<Book
 
 /**
  * Cancels a booking. Input: `{ bookingId, idempotencyKey }`. Members can only cancel their own bookings
- * (foreign or unknown ids are 404); admins hold the explicit `booking:cancel:any`. Cancelling an already
- * cancelled booking succeeds with the same booking (idempotent).
+ * (foreign or unknown ids are 404) and only before the class starts (409 CLASS_STARTED); admins hold the
+ * explicit `booking:cancel:any`. Cancelling an already cancelled booking succeeds with the same booking.
  */
 export async function cancelMyBooking(user: SessionUser, input: unknown): Promise<BookingResult> {
   if (!can(user.role, "booking:cancel:own") && !can(user.role, "booking:cancel:any")) return fail("FORBIDDEN");
@@ -218,11 +218,17 @@ export async function cancelMyBooking(user: SessionUser, input: unknown): Promis
     const [target] = await tx.select({ classId: bookings.classId }).from(bookings).where(scope).limit(1);
     if (!target) return fail("NOT_FOUND");
 
-    await tx.select({ id: gymClasses.id }).from(gymClasses).where(eq(gymClasses.id, target.classId)).for("update");
+    const [gymClass] = await tx
+      .select({ startsAt: gymClasses.startsAt })
+      .from(gymClasses)
+      .where(eq(gymClasses.id, target.classId))
+      .for("update");
 
     const [booking] = await tx.select(bookingColumns).from(bookings).where(scope).for("update");
     if (!booking) return fail("NOT_FOUND");
     if (booking.status === "cancelled") return ok(toBookingDto(booking));
+    // Members cannot release a spot once the class has started; admins (`:any`) can, for corrections.
+    if (!can(user.role, "booking:cancel:any") && gymClass.startsAt <= new Date()) return fail("CLASS_STARTED");
 
     const [updated] = await tx
       .update(bookings)

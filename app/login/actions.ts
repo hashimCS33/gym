@@ -3,7 +3,13 @@
 import { cookies, headers } from "next/headers";
 import { unstable_rethrow } from "next/navigation";
 import { ZodError } from "zod";
-import { SESSION_COOKIE, SESSION_MAX_AGE, sessionCookieOptions } from "@/server/auth/cookie";
+import {
+  DEVICE_COOKIE,
+  deviceCookieOptions,
+  SESSION_COOKIE,
+  SESSION_MAX_AGE,
+  sessionCookieOptions,
+} from "@/server/auth/cookie";
 import { login, logout } from "@/server/auth/service";
 import { AppError, safeErrorSummary } from "@/server/errors";
 import { clientIp } from "@/server/http";
@@ -17,13 +23,15 @@ const MESSAGES: Record<number, string> = {
 
 export async function loginAction(_prev: AuthFormState, formData: FormData): Promise<AuthFormState> {
   try {
-    const { token } = await login(
+    const jar = await cookies();
+    const { token, deviceToken } = await login(
       { email: formData.get("email"), password: formData.get("password") },
       clientIp(await headers()),
+      { deviceToken: jar.get(DEVICE_COOKIE)?.value },
     );
-    const jar = await cookies();
     await logout(jar.get(SESSION_COOKIE)?.value);
     jar.set(SESSION_COOKIE, token, { ...sessionCookieOptions, maxAge: SESSION_MAX_AGE });
+    jar.set(DEVICE_COOKIE, deviceToken, deviceCookieOptions);
     return { status: "signed-in", message: "Signed in." };
   } catch (error) {
     unstable_rethrow(error);

@@ -23,15 +23,19 @@ export async function createClass(user: SessionUser, input: unknown) {
   const data = createClassSchema.parse(input);
   if (data.startsAt <= new Date()) throw new AppError(422, "starts_in_past");
 
-  const [coach] = await db
-    .select({ id: users.id })
-    .from(users)
-    .where(and(eq(users.id, data.coachId), eq(users.role, "coach")))
-    .limit(1);
-  if (!coach) throw new AppError(422, "invalid_coach");
+  // FOR SHARE on the coach row conflicts with a role change's FOR NO KEY UPDATE: a class is never assigned
+  // to a coach whose demotion is in flight (that change re-checks upcoming classes under its lock).
+  return db.transaction(async (tx) => {
+    const [coach] = await tx
+      .select({ id: users.id })
+      .from(users)
+      .where(and(eq(users.id, data.coachId), eq(users.role, "coach")))
+      .for("share");
+    if (!coach) throw new AppError(422, "invalid_coach");
 
-  const [row] = await db.insert(gymClasses).values(data).returning(classColumns);
-  return row;
+    const [row] = await tx.insert(gymClasses).values(data).returning(classColumns);
+    return row;
+  });
 }
 
 /** Roster of booked members. Coaches only see classes they coach; foreign classes are 404. */

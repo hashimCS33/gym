@@ -90,3 +90,25 @@ describe("clientIp", () => {
     expect(clientIp(new Headers())).toBe("unknown");
   });
 });
+
+describe("clientIp with TRUSTED_PROXY_HOPS", () => {
+  const xff = (value: string, extra: Record<string, string> = {}) => new Headers({ "x-forwarded-for": value, ...extra });
+
+  it("1 hop (default) takes the rightmost entry", () => {
+    expect(clientIp(xff("6.6.6.6, 203.0.113.1"), 1)).toBe("203.0.113.1");
+  });
+
+  it("2 hops take the entry appended by the outer trusted proxy, ignoring forged left entries", () => {
+    // client forged 6.6.6.6; edge proxy appended the real client 198.51.100.7; inner proxy appended the edge.
+    expect(clientIp(xff("6.6.6.6, 198.51.100.7, 10.0.0.2"), 2)).toBe("198.51.100.7");
+  });
+
+  it("uses the leftmost entry when there are fewer entries than trusted hops (misconfiguration)", () => {
+    expect(clientIp(xff("198.51.100.7"), 3)).toBe("198.51.100.7");
+  });
+
+  it("0 hops ignores X-Forwarded-For entirely", () => {
+    expect(clientIp(xff("6.6.6.6, 203.0.113.1"), 0)).toBe("unknown");
+    expect(clientIp(xff("6.6.6.6", { "x-real-ip": "198.51.100.2" }), 0)).toBe("198.51.100.2");
+  });
+});

@@ -29,6 +29,11 @@ export function CancelBooking({ bookingId, classTitle }: { bookingId: string; cl
       setPhase("idle");
       return say("This booking no longer exists.", "neutral");
     }
+    if (result.code === "CLASS_STARTED") {
+      setPhase("idle");
+      router.refresh();
+      return say("This class has already started, so the booking can't be cancelled.", "neutral");
+    }
     // Transient: stay on the confirm step; "Cancel booking" retries with the same key.
     say("Your booking wasn't cancelled. Try again.", "neutral");
   }

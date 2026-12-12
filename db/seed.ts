@@ -2,6 +2,7 @@
 import "dotenv/config";
 import { parseEnv } from "../env.schema";
 import { hashPassword } from "../server/auth/password";
+import { safeErrorSummary } from "../server/errors";
 import { createDb } from "./client";
 import { bookings, gymClasses, memberships, users } from "./schema";
 
@@ -126,6 +127,7 @@ async function main() {
 }
 
 main().catch((error) => {
-  console.error(error instanceof Error ? error.message : error);
+  // Summary only: Drizzle messages embed the failed query and its params (password hashes, emails).
+  console.error("Seed failed", safeErrorSummary(error));
   process.exit(1);
 });

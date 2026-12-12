@@ -1,6 +1,33 @@
 # Handoff Log
 
-## 2026-12-11 · feat/booking-concurrency (Phase 2 · security follow-up, uncommitted on `e24c01a`)
+## 2026-12-12 · fix/security-followups (Phase 3.0, uncommitted on `0550a49`)
+**Summary** (closes the open Phase 1/2 findings, plus a login race found in the Phase 3 review)
+- M · `clientIp()` honours `TRUSTED_PROXY_HOPS` (0–5, default 1 = previous behaviour): the Nth entry from the right; 0 ignores XFF.
+- M · per-email lockout: OWASP device cookie `__Host-device` (HttpOnly, Secure, SameSite=Strict, 90 d, rotated every login; Redis keeps only sha256 → account). A trusted device of *that* account skips and doesn't consume the per-email cap; the per IP+email cap still applies. Password change revokes all devices.
+- L→fixed · login race: after `createSession`, login re-reads role + password hash; a change committed mid-login deletes the new session (generic 401). Previously a 7-day session with the old role/password could survive a revoke-all.
+- L · members cancelling a started class → 409 `CLASS_STARTED` (admins still can); UI shows "already started". Role changes to/from admin need the actor's password (`currentPassword`, 5/15 min `app:ratelimit-stepup:<id>`); one tx locks actor, target and admins in id order and re-checks the actor is still admin (two admins demoting each other → one 403). Coaches with upcoming classes can't be demoted (409); `createClass` locks the coach `FOR SHARE`. Seed logs `safeErrorSummary`.
+
+**Files/areas changed:** `server/auth/{cookie,device*,step-up*,rate-limit,service}.ts`, `server/http.ts`, `server/data/{users,bookings,classes}.ts`, `server/validation.ts`, `app/api/auth/login/route.ts`, `app/login/actions.ts`, `components/booking/cancel-booking.tsx`, `env.schema.ts`, `.env.example`, `db/seed.ts`, tests (`*` new).
+**Migrations:** n · **Env vars added:** `TRUSTED_PROXY_HOPS` (optional)
+**Gate results (working tree):** lint ✅ · typecheck ✅ · test ✅ (27 files, 218/218, +22; existing test files additions only) · build ✅ · `pnpm audit --prod` ✅ (0)
+**Verified:** new tests red before each fix (login race: 2/2 red); 8 mutations (device bypass, started check, step-up, actor re-check, coach check, `FOR SHARE`, device revoke, login re-check) each killed by its test.
+**Breaking (API):** `PATCH /api/admin/users/:id/role` to/from `admin` now needs `currentPassword` (403 `reauth_required`); member cancel after start → 409.
+
+**Manual test checklist** (`pnpm dev`; password `gym-dev-password`)
+- [ ] Sign in as alice on `/login` → DevTools shows `__Host-device` (HttpOnly, Secure, SameSite=Strict, Path=/, ~90 d) next to `__Host-session`; sign in again → its value changes
+- [ ] From another browser (no device cookie) send 21 wrong logins for alice with rotating `X-Forwarded-For` → 429; in the first browser alice can still sign in; the second browser with the right password stays 429
+- [ ] alice changes password (`POST /api/account/password`) → device record gone (`redis-cli KEYS 'app:login-devices:*'`)
+- [ ] `TRUSTED_PROXY_HOPS=2`: `X-Forwarded-For: 6.6.6.6, 198.51.100.7, 10.0.0.2` buckets on 198.51.100.7 (`redis-cli KEYS 'app:ratelimit-login:*'` changes only when that hop changes)
+- [ ] admin `PATCH /api/admin/users/<aliceId>/role {"role":"admin"}` → 403 `reauth_required`; wrong `currentPassword` → 403; 6th attempt → 429 + Retry-After; correct → 200 and alice's session is gone
+- [ ] admin `{"role":"coach","userId":"…"}` → 400; as alice → 403; signed out → 401; unknown id → 404; own id → 409
+- [ ] admin demotes Cory Coach (has upcoming classes) → 409 `coach_has_upcoming_classes`
+- [ ] Book a class, move it into the past in psql (`starts_at = now() - interval '1 hour'`, `ends_at = now() + interval '1 hour'`), alice `POST /api/bookings/<id>/cancel` → 409 `CLASS_STARTED`; as admin → 200; alice → another member's booking id → 404
+
+**Security audit (working tree):** no Critical/High/Medium. Low: with `TRUSTED_PROXY_HOPS=0` the IP falls back to `X-Real-IP`, which a directly exposed client can set (per-email cap still bounds guessing); the per-user device set grows with each new browser (only after a correct password; 90 d TTL). Info: device records store an unsalted email hash (same as the existing login limiter keys).
+**Known issues / TODO:** `gh` not installed here, so no PR yet; nothing committed or pushed. Last-admin is guaranteed by "no self-change + actor must still be admin under lock" (a concurrent loser gets 403, not the planned 409).
+**Next steps:** review; commit (`fix(security): …`, `test: …`), push, open PR; then Phase 3a `feat/staff-memberships`.
+
+## 2026-12-11 · feat/booking-concurrency (Phase 2 · security follow-up, merged in PR #2 as `7d21317`)
 **Summary** (closes every Medium/Low from the Phase 2 audit below)
 - M · log sanitizing: `route()` and `loginAction` log `safeErrorSummary()` (+ method, path without query) instead of raw errors (Drizzle query/params).
 - M · security headers: `security-headers.ts` via `next.config.ts` `headers()` on `/:path*`: CSP, HSTS (prod), XFO `DENY`, nosniff, Referrer-Policy, COOP, Permissions-Policy; `poweredByHeader: false`.

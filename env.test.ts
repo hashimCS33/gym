@@ -31,6 +31,22 @@ describe("parseEnv", () => {
   });
 });
 
+describe("TRUSTED_PROXY_HOPS", () => {
+  const valid = { DATABASE_URL: "postgres://gym:pw@localhost:5432/gym", REDIS_URL: "redis://localhost:6379" };
+
+  it("is optional and has no schema default (the default lives in clientIp)", () => {
+    expect(parseEnv(valid)).not.toHaveProperty("TRUSTED_PROXY_HOPS");
+  });
+
+  it("coerces 0-5 and rejects anything else", () => {
+    expect(parseEnv({ ...valid, TRUSTED_PROXY_HOPS: "2" }).TRUSTED_PROXY_HOPS).toBe(2);
+    expect(parseEnv({ ...valid, TRUSTED_PROXY_HOPS: "0" }).TRUSTED_PROXY_HOPS).toBe(0);
+    for (const bad of ["-1", "6", "1.5", "abc"]) {
+      expect(() => parseEnv({ ...valid, TRUSTED_PROXY_HOPS: bad })).toThrow(/TRUSTED_PROXY_HOPS/);
+    }
+  });
+});
+
 describe("getEnv", () => {
   afterEach(() => {
     vi.unstubAllEnvs();

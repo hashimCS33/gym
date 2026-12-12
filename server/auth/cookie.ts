@@ -13,3 +13,15 @@ export const sessionCookieOptions = {
   sameSite: "lax",
   path: "/",
 } as const;
+
+/** Trusted-device marker for login rate limiting (see `device.ts`). Never authenticates anything by itself. */
+export const DEVICE_COOKIE = "__Host-device";
+export const DEVICE_TTL_SECONDS = 60 * 60 * 24 * 90;
+
+export const deviceCookieOptions = {
+  httpOnly: true,
+  secure: true,
+  sameSite: "strict",
+  path: "/",
+  maxAge: DEVICE_TTL_SECONDS,
+} as const;
