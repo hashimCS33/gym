@@ -16,14 +16,14 @@ const membershipColumns = {
   endsAt: memberships.endsAt,
 };
 
-/** The caller's active membership, else their most recent one, else null. */
+/** The caller's current (active or paused) membership, else their most recent one, else null. */
 export async function getMyMembership(user: SessionUser) {
   assertCanAny(user.role, "membership:read:own");
   const [row] = await db
-    .select(membershipColumns)
+    .select({ ...membershipColumns, resumeOn: memberships.resumeOn })
     .from(memberships)
     .where(eq(memberships.userId, user.id))
-    .orderBy(desc(sql`${memberships.status} = 'active'`), desc(memberships.endsAt))
+    .orderBy(desc(sql`${memberships.status} IN ('active', 'paused')`), desc(memberships.endsAt))
     .limit(1);
   return row ?? null;
 }

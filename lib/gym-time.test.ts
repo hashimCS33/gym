@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { dayKey, dayRange, durationMinutes, isoWeek, nextDays, timeOfDay, weekLabel, weekdayShort } from "./gym-time";
+import { dayKey, dayRange, durationMinutes, isoWeek, nextDays, timeOfDay, weekLabel, weekdayShort, zonedTime } from "./gym-time";
 
 describe("gym time helpers", () => {
   it("buckets instants into the zone's calendar day", () => {
@@ -39,5 +39,12 @@ describe("gym time helpers", () => {
     expect(timeOfDay(start, "UTC")).toBe("07:00");
     expect(timeOfDay(start, "Asia/Riyadh")).toBe("10:00");
     expect(durationMinutes(start, new Date("2026-12-11T07:45:00Z"))).toBe(45);
+  });
+});
+
+describe("zonedTime", () => {
+  it("turns a gym-local day and HH:MM into an instant", () => {
+    expect(zonedTime("2026-12-31", "18:30").toISOString()).toBe("2026-12-31T18:30:00.000Z");
+    expect(zonedTime("2026-03-29", "07:00", "Europe/Berlin").toISOString()).toBe("2026-03-29T05:00:00.000Z");
   });
 });

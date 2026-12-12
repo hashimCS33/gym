@@ -1,7 +1,7 @@
 import "server-only";
 import { createHash } from "node:crypto";
 
-export type IdempotencyScope = "booking.create" | "booking.cancel";
+export type IdempotencyScope = "booking.create" | "booking.cancel" | "account.create" | "membership.sell" | "membership.renew";
 
 /** Stable JSON: object keys sorted recursively, so equal payloads always hash the same. */
 export function canonicalJson(value: unknown): string {

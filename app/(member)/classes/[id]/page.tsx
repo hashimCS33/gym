@@ -51,9 +51,16 @@ async function ClassDetail({ params }: { params: PageProps<"/classes/[id]">["par
           <span className="tabular">{durationMinutes(c.startsAt, c.endsAt)} min</span>
           {lastSeat && <span className="rounded-full bg-warn/15 px-2 py-0.5 text-xs font-semibold text-warn">1 spot left</span>}
         </p>
-        <h1 className="mt-4 font-display text-5xl leading-[0.95] font-bold tracking-tight text-balance sm:text-7xl">
+        <h1
+          className={`mt-4 font-display text-5xl leading-[0.95] font-bold tracking-tight text-balance sm:text-7xl ${c.cancelledAt ? "text-muted line-through decoration-off" : ""}`}
+        >
           {c.title}
         </h1>
+        {c.cancelledAt && (
+          <p className="mt-6 rounded-xl border border-line-strong bg-surface-2 px-4 py-3 text-sm text-ink">
+            Cancelled by the gym{c.cancelReason ? `: ${c.cancelReason}` : "."} Any bookings were released.
+          </p>
+        )}
 
         <dl className="mt-10 grid grid-cols-2 gap-x-6 gap-y-6 border-t border-line pt-6 sm:grid-cols-4">
           {facts.map(({ icon: Icon, label, value }) => (
@@ -68,7 +75,8 @@ async function ClassDetail({ params }: { params: PageProps<"/classes/[id]">["par
         </dl>
       </article>
 
-      <section aria-labelledby="seats" className="mt-4 rounded-[var(--radius-card-lg)] border border-line bg-surface p-6 sm:p-10">
+      {!c.cancelledAt && (
+        <section aria-labelledby="seats" className="mt-4 rounded-[var(--radius-card-lg)] border border-line bg-surface p-6 sm:p-10">
         <div className="flex items-baseline justify-between gap-4">
           <h2 id="seats" className="font-display text-lg font-semibold">
             Seats
@@ -83,7 +91,8 @@ async function ClassDetail({ params }: { params: PageProps<"/classes/[id]">["par
         <p className="mt-4 text-sm text-muted">
           {c.myBookingId ? "One of these seats is yours." : "Counts update after every booking and cancellation."}
         </p>
-      </section>
+        </section>
+      )}
 
       <div className="fixed inset-x-0 bottom-0 z-30 border-t border-line bg-bg/90 backdrop-blur">
         <div className="mx-auto flex max-w-6xl items-center gap-4 px-4 py-3 sm:px-6">

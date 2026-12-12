@@ -5,13 +5,15 @@ import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, useTransition } from "react";
 import { bookClassAction } from "@/app/(member)/actions";
 import { CheckIcon, RetryIcon, Spinner } from "@/components/icons";
-import { fail, isTerminal, type BookingResult } from "@/lib/booking-result";
+import { isTerminal, type BookingResult } from "@/lib/booking-result";
+import { UNCONFIRMED_MESSAGE } from "@/lib/ops-messages";
 import { useToast } from "./toast";
 
 /** What the server knows when it renders the page. Seat counts never change optimistically. */
-export type BookState = "available" | "booked" | "full" | "started" | "no-membership";
+export type BookState = "available" | "booked" | "full" | "started" | "no-membership" | "cancelled";
 
-type View = BookState | "pending" | "retry" | "unavailable";
+// "unconfirmed": the response was lost. Looks like "retry" (same key), but a re-render from the server wins.
+type View = BookState | "pending" | "retry" | "unconfirmed" | "unavailable";
 
 const base =
   "inline-flex min-h-11 items-center justify-center gap-2 rounded-full px-5 text-sm font-semibold whitespace-nowrap transition-colors";
@@ -72,6 +74,10 @@ export function BookButton({
         return say("Someone took the last spot. No booking was made.", "warn");
       case "CLASS_STARTED":
         return setOutcome("started");
+      case "CLASS_CANCELLED":
+        setOutcome("cancelled");
+        router.refresh();
+        return say("This class was cancelled by the gym. No booking was made.", "neutral");
       case "FORBIDDEN":
         return setOutcome("no-membership");
       case "NOT_FOUND":
@@ -96,8 +102,14 @@ export function BookButton({
       let result: BookingResult;
       try {
         result = await bookClassAction({ classId, idempotencyKey });
-      } catch {
-        result = fail("INTERNAL_ERROR"); // network drop: the outcome is unknown, so keep the key
+      } catch (thrown) {
+        // Network drop: the seat may or may not be held. Show the server's state; keep the key so "Try again"
+        // replays instead of booking twice.
+        console.error("booking outcome unknown", thrown);
+        setOutcome("unconfirmed");
+        router.refresh();
+        say(UNCONFIRMED_MESSAGE, "neutral");
+        return;
       } finally {
         inFlight.current = false;
       }
@@ -127,6 +139,7 @@ export function BookButton({
       );
       break;
     case "retry":
+    case "unconfirmed":
       control = (
         <button type="button" onClick={book} disabled={cooldown > 0} className={`${styles.outline} ${width} disabled:cursor-wait disabled:text-off-ink`}>
           <RetryIcon />
@@ -160,6 +173,13 @@ export function BookButton({
       control = (
         <button type="button" disabled className={`${styles.muted} ${width}`}>
           Class started
+        </button>
+      );
+      break;
+    case "cancelled":
+      control = (
+        <button type="button" disabled className={`${styles.muted} ${width}`}>
+          Cancelled
         </button>
       );
       break;

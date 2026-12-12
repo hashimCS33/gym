@@ -5,7 +5,7 @@ import { changeMyPassword } from "@/server/data/users";
 import { readJson, route } from "@/server/http";
 
 export const POST = route(async (req) => {
-  const user = await requireUser();
+  const user = await requireUser({ allowPendingPasswordChange: true });
   const token = await changeMyPassword(user, await readJson(req));
   const res = NextResponse.json({ ok: true });
   res.cookies.set(SESSION_COOKIE, token, { ...sessionCookieOptions, maxAge: SESSION_MAX_AGE });

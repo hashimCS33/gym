@@ -1,8 +1,10 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
+import { unstable_rethrow } from "next/navigation";
 import { NextResponse } from "next/server";
 import type { BookingResult } from "@/lib/booking-result";
+import { safeErrorSummary } from "@/server/errors";
 import { idempotencyKeySchema } from "@/server/validation";
 
 /**
@@ -23,9 +25,17 @@ export function bookingResultResponse(result: BookingResult): Response {
   return NextResponse.json({ error: result.code }, { status: result.status, headers });
 }
 
-/** Seat counts and booking lists are always re-read from the server after a mutation. */
+/**
+ * Seat counts and booking lists are always re-read from the server after a mutation. Never throws: it runs after
+ * the change is committed, and reporting a committed booking as failed would invite a retry.
+ */
 export function revalidateBookingViews(): void {
-  revalidatePath("/schedule");
-  revalidatePath("/bookings");
-  revalidatePath("/classes/[id]", "page");
+  try {
+    revalidatePath("/schedule");
+    revalidatePath("/bookings");
+    revalidatePath("/classes/[id]", "page");
+  } catch (error) {
+    unstable_rethrow(error);
+    console.error("booking views revalidation failed", safeErrorSummary(error));
+  }
 }

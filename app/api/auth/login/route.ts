@@ -21,6 +21,7 @@ export const POST = route(async (req) => {
 
   const res = NextResponse.json({ user });
   res.cookies.set(SESSION_COOKIE, token, { ...sessionCookieOptions, maxAge: SESSION_MAX_AGE });
-  res.cookies.set(DEVICE_COOKIE, deviceToken, deviceCookieOptions);
+  // No device token for a temporary-password session (it proves nothing about this browser yet).
+  if (deviceToken) res.cookies.set(DEVICE_COOKIE, deviceToken, deviceCookieOptions);
   return res;
 });

@@ -4,7 +4,8 @@ import { useRouter } from "next/navigation";
 import { useRef, useState, useTransition } from "react";
 import { cancelBookingAction } from "@/app/(member)/actions";
 import { Spinner } from "@/components/icons";
-import { fail, isTerminal, type BookingResult } from "@/lib/booking-result";
+import { isTerminal, type BookingResult } from "@/lib/booking-result";
+import { UNCONFIRMED_MESSAGE } from "@/lib/ops-messages";
 import { useToast } from "./toast";
 
 const base =
@@ -34,6 +35,11 @@ export function CancelBooking({ bookingId, classTitle }: { bookingId: string; cl
       router.refresh();
       return say("This class has already started, so the booking can't be cancelled.", "neutral");
     }
+    if (result.code === "ATTENDANCE_RECORDED") {
+      setPhase("idle");
+      router.refresh();
+      return say("Your attendance is already recorded for this class, so the booking can't be cancelled.", "neutral");
+    }
     // Transient: stay on the confirm step; "Cancel booking" retries with the same key.
     say("Your booking wasn't cancelled. Try again.", "neutral");
   }
@@ -47,8 +53,13 @@ export function CancelBooking({ bookingId, classTitle }: { bookingId: string; cl
       let result: BookingResult;
       try {
         result = await cancelBookingAction({ bookingId, idempotencyKey });
-      } catch {
-        result = fail("INTERNAL_ERROR");
+      } catch (thrown) {
+        // The response was lost: the cancel may have gone through. Show the server's state; keep the key so a
+        // retry replays instead of acting twice.
+        console.error("cancel booking outcome unknown", thrown);
+        router.refresh();
+        say(UNCONFIRMED_MESSAGE, "neutral");
+        return;
       } finally {
         inFlight.current = false;
       }

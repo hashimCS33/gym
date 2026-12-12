@@ -1,35 +1,71 @@
 import "server-only";
-import { and, asc, eq, gt, inArray, or } from "drizzle-orm";
+import { asc, eq, inArray, or } from "drizzle-orm";
 import { db } from "@/db";
-import { gymClasses, users, type Role } from "@/db/schema";
-import { revokeAllUserDevices } from "@/server/auth/device";
+import { users, type Role } from "@/db/schema";
 import { hashPassword, verifyPassword } from "@/server/auth/password";
 import { assertCanAny } from "@/server/auth/permissions";
 import type { SessionUser } from "@/server/auth/session";
-import { createSession, revokeAllUserSessions } from "@/server/auth/session-store";
-import { reauthRequired, verifyStepUp } from "@/server/auth/step-up";
-import { AppError, forbidden, notFound } from "@/server/errors";
+import { revokeAccess, revokeAccessAfterCommit } from "@/server/auth/revoke";
+import { createSession } from "@/server/auth/session-store";
+import { reauthRequired, STEP_UP_MAX_ATTEMPTS, STEP_UP_WINDOW_SECONDS, verifyStepUp } from "@/server/auth/step-up";
+import { consumeRateLimit } from "@/server/rate-limit";
+import { AppError, forbidden, notFound, safeErrorSummary, unauthenticated } from "@/server/errors";
 import { changePasswordSchema, parseIdOr404, setRoleSchema } from "@/server/validation";
+import { coachHasUpcomingClasses } from "./scope";
 
-/** Changes the caller's password, revokes ALL their sessions and returns a fresh token for this client. */
+/** The caller's own name, email, phone and role, for /account. Scoped to the session user only. */
+export async function getMyProfile(user: SessionUser) {
+  const [row] = await db
+    .select({ id: users.id, name: users.name, email: users.email, phone: users.phone, role: users.role })
+    .from(users)
+    .where(eq(users.id, user.id))
+    .limit(1);
+  if (!row) throw unauthenticated();
+  return row;
+}
+
+/**
+ * Changes the caller's password, revokes ALL their sessions and devices and returns a fresh token for this
+ * client. Wrong current passwords count against the step-up limit (5 / 15 min), so a stolen session cannot
+ * use this to guess the password. Also completes a staff-issued temporary password: the flag and expiry are
+ * cleared, the new password must differ from the temporary one, and the fresh session is unflagged.
+ * Revocation runs before and after the update (see `server/auth/revoke.ts`). If Redis fails before the update,
+ * the password is unchanged. If the fresh session cannot be created after it, the password HAS changed and
+ * the caller is signed out: that is reported as 503 `password_changed_sign_in`, never as "nothing changed".
+ */
 export async function changeMyPassword(user: SessionUser, input: unknown): Promise<string> {
   assertCanAny(user.role, "account:password:own");
   const { currentPassword, newPassword } = changePasswordSchema.parse(input);
+  const limit = await consumeRateLimit("stepup", user.id, STEP_UP_MAX_ATTEMPTS, STEP_UP_WINDOW_SECONDS);
+  if (!limit.allowed) throw new AppError(429, "too_many_attempts", { "Retry-After": String(limit.retryAfter) });
 
-  const [row] = await db.select({ passwordHash: users.passwordHash }).from(users).where(eq(users.id, user.id)).limit(1);
+  const [row] = await db
+    .select({ passwordHash: users.passwordHash, mustChangePassword: users.mustChangePassword })
+    .from(users)
+    .where(eq(users.id, user.id))
+    .limit(1);
   if (!row) throw notFound();
   if (!(await verifyPassword(row.passwordHash, currentPassword))) throw new AppError(403, "invalid_credentials");
+  if (row.mustChangePassword && newPassword === currentPassword) throw new AppError(422, "password_reused");
 
-  await db.update(users).set({ passwordHash: await hashPassword(newPassword) }).where(eq(users.id, user.id));
-  await Promise.all([revokeAllUserSessions(user.id), revokeAllUserDevices(user.id)]);
-  return createSession(user);
+  const passwordHash = await hashPassword(newPassword);
+  await revokeAccess(user.id);
+  await db.update(users).set({ passwordHash, mustChangePassword: false, passwordExpiresAt: null }).where(eq(users.id, user.id));
+  await revokeAccessAfterCommit(user.id, "account.change-password");
+  try {
+    return await createSession({ id: user.id, role: user.role });
+  } catch (error) {
+    console.error("changeMyPassword: password changed but the new session failed", safeErrorSummary(error));
+    throw new AppError(503, "password_changed_sign_in");
+  }
 }
 
 /** Granting or removing admin is high impact: it needs the acting admin's password (step-up). */
 const touchesAdmin = (from: Role, to: Role) => from !== to && (from === "admin" || to === "admin");
 
 /**
- * Admin-only role change. Revokes all of the target's sessions so the new role applies immediately.
+ * Admin-only role change. Revokes all of the target's sessions and devices before and after the commit (see
+ * `server/auth/revoke.ts`) so no session keeps the old role.
  *
  * - Changes to or from `admin` need `currentPassword` (step-up, rate-limited), verified before any lock.
  * - One transaction locks the actor, the target and every admin row (`FOR NO KEY UPDATE`, id order, so
@@ -49,6 +85,10 @@ export async function setUserRole(admin: SessionUser, userId: unknown, input: un
   if (!target) throw notFound();
   const reauthenticated = touchesAdmin(target.role, role);
   if (reauthenticated) await verifyStepUp(admin, currentPassword);
+  // Predictable outcomes first, so they sign no one out (both re-checked under the lock below).
+  if (target.role === role) return { id, role };
+  if (target.role === "coach" && (await coachHasUpcomingClasses(db, id))) throw new AppError(409, "coach_has_upcoming_classes");
+  await revokeAccess(id);
 
   const row = await db.transaction(async (tx) => {
     const locked = await tx
@@ -63,14 +103,7 @@ export async function setUserRole(admin: SessionUser, userId: unknown, input: un
     if (!current) throw notFound();
     if (touchesAdmin(current.role, role) && !reauthenticated) throw reauthRequired();
 
-    if (current.role === "coach" && role !== "coach") {
-      const [upcoming] = await tx
-        .select({ id: gymClasses.id })
-        .from(gymClasses)
-        .where(and(eq(gymClasses.coachId, id), gt(gymClasses.endsAt, new Date())))
-        .limit(1);
-      if (upcoming) throw new AppError(409, "coach_has_upcoming_classes");
-    }
+    if (current.role === "coach" && role !== "coach" && (await coachHasUpcomingClasses(tx, id))) throw new AppError(409, "coach_has_upcoming_classes");
 
     const [updated] = await tx
       .update(users)
@@ -80,6 +113,6 @@ export async function setUserRole(admin: SessionUser, userId: unknown, input: un
     return updated;
   });
 
-  await revokeAllUserSessions(id);
+  await revokeAccessAfterCommit(id, "user.set-role");
   return row;
 }

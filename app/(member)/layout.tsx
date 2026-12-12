@@ -18,7 +18,7 @@ async function HeaderStatus() {
   if (user.role !== "member") {
     return (
       <span className="inline-flex min-h-8 items-center rounded-full border border-line-strong px-3 text-xs font-medium text-muted">
-        {user.role === "coach" ? "Coach" : "Admin"}
+        {user.role === "coach" ? "Coach" : user.role === "staff" ? "Front desk" : "Admin"}
       </span>
     );
   }

@@ -50,6 +50,20 @@ describe("booking Server Actions", () => {
     });
   });
 
+  it("a re-render failure after a committed booking still reports success and is logged", async () => {
+    await signIn(alice);
+    vi.mocked(revalidatePath).mockImplementationOnce(() => {
+      throw new Error("revalidate exploded");
+    });
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(await bookClassAction({ classId, idempotencyKey: newKey() })).toMatchObject({ ok: true, status: 201 });
+      expect(logged).toHaveBeenCalledWith("booking views revalidation failed", expect.objectContaining({ name: "Error" }));
+    } finally {
+      logged.mockRestore();
+    }
+  });
+
   it("reject smuggled or malformed input with INVALID_REQUEST (never books for another user)", async () => {
     await signIn(alice);
     const smuggled = { classId, idempotencyKey: newKey(), userId: bob.id } as { classId: string; idempotencyKey: string };

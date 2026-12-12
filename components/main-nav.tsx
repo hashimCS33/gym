@@ -7,6 +7,7 @@ const LINKS = [
   { href: "/schedule", label: "Schedule", active: (p: string) => p.startsWith("/schedule") || p.startsWith("/classes") },
   { href: "/bookings", label: "My bookings", active: (p: string) => p.startsWith("/bookings") },
   { href: "/bookings#membership", label: "Membership", active: () => false },
+  { href: "/account", label: "Account", active: (p: string) => p.startsWith("/account") },
 ] as const;
 
 function NavLinks({ pathname }: { pathname: string | null }) {

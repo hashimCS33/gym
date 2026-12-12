@@ -7,9 +7,9 @@ import { ToastProvider } from "./toast";
 
 const render = (ui: React.ReactElement) => rtlRender(ui, { wrapper: ToastProvider });
 
-const { bookClassAction, replace } = vi.hoisted(() => ({ bookClassAction: vi.fn(), replace: vi.fn() }));
+const { bookClassAction, replace, refresh } = vi.hoisted(() => ({ bookClassAction: vi.fn(), replace: vi.fn(), refresh: vi.fn() }));
 vi.mock("@/app/(member)/actions", () => ({ bookClassAction, cancelBookingAction: vi.fn() }));
-vi.mock("next/navigation", () => ({ useRouter: () => ({ replace, push: vi.fn(), refresh: vi.fn(), prefetch: vi.fn() }) }));
+vi.mock("next/navigation", () => ({ useRouter: () => ({ replace, push: vi.fn(), refresh, prefetch: vi.fn() }) }));
 
 const CLASS_ID = "3f1c2a1e-7b6d-4c1a-9f0e-2a5b8c7d6e4f";
 const booking = {
@@ -31,6 +31,41 @@ function deferred<T>() {
 beforeEach(() => {
   bookClassAction.mockReset();
   replace.mockReset();
+  refresh.mockReset();
+});
+
+describe("<BookButton> lost response", () => {
+  it("never claims no seat was held: it refreshes the page, says the outcome is unknown and keeps the key", async () => {
+    const user = userEvent.setup();
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    bookClassAction.mockRejectedValueOnce(new TypeError("Failed to fetch")).mockResolvedValueOnce(ok(booking, 201));
+    render(<BookButton classId={CLASS_ID} initialState="available" />);
+
+    await user.click(screen.getByRole("button", { name: "Book" }));
+
+    expect(await screen.findByText(/couldn't confirm whether that went through/)).toBeTruthy();
+    expect(screen.queryByText(/wasn't held/)).toBeNull();
+    expect(refresh).toHaveBeenCalledTimes(1);
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    await screen.findByRole("link", { name: "Booked" });
+    expect(new Set(sentKeys()).size).toBe(1);
+    logged.mockRestore();
+  });
+
+  it("when the refreshed page shows the seat was held, the button shows Booked, not Try again", async () => {
+    const user = userEvent.setup();
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    bookClassAction.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    const { rerender } = render(<BookButton classId={CLASS_ID} initialState="available" />);
+
+    await user.click(screen.getByRole("button", { name: "Book" }));
+    await screen.findByRole("button", { name: "Try again" });
+    rerender(<BookButton classId={CLASS_ID} initialState="booked" />);
+
+    expect(screen.getByRole("link", { name: "Booked" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    logged.mockRestore();
+  });
 });
 
 describe("<BookButton> idempotency key", () => {
@@ -158,6 +193,23 @@ describe("<BookButton> maps every result to one state", () => {
     expect(screen.getByRole("button", { name: "Class full" })).toHaveProperty("disabled", true);
     rerender(<BookButton classId={CLASS_ID} initialState="booked" />);
     expect(screen.getByRole("link", { name: "Booked" })).toBeTruthy();
+    expect(bookClassAction).not.toHaveBeenCalled();
+  });
+});
+
+describe("<BookButton> cancelled classes", () => {
+  it("CLASS_CANCELLED (cancelled while the page was open) → a disabled Cancelled button and a note", async () => {
+    const user = userEvent.setup();
+    bookClassAction.mockResolvedValue(fail("CLASS_CANCELLED"));
+    render(<BookButton classId={CLASS_ID} initialState="available" />);
+    await user.click(screen.getByRole("button", { name: "Book" }));
+    expect(await screen.findByRole("button", { name: "Cancelled" })).toHaveProperty("disabled", true);
+    expect(screen.getByRole("status").textContent).toMatch(/cancelled by the gym/i);
+  });
+
+  it("a class the server already knows is cancelled renders Cancelled without any request", () => {
+    render(<BookButton classId={CLASS_ID} initialState="cancelled" />);
+    expect(screen.getByRole("button", { name: "Cancelled" })).toHaveProperty("disabled", true);
     expect(bookClassAction).not.toHaveBeenCalled();
   });
 });

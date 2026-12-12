@@ -2,3 +2,6 @@
 
 /** How often each server instance attempts the idempotency-key purge. */
 export const IDEMPOTENCY_PURGE_INTERVAL_MS = 60 * 60 * 1000;
+
+/** How often each server instance attempts membership expiry and auto-resume. */
+export const MEMBERSHIP_MAINTENANCE_INTERVAL_MS = 60 * 60 * 1000;

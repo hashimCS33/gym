@@ -63,9 +63,11 @@ export async function issueDeviceToken(userId: string, email: string, previous?:
 
 /** Forgets every trusted device of a user (password change or reset, deactivation). */
 export async function revokeAllUserDevices(userId: string): Promise<void> {
+  // Only the ids read: a device issued meanwhile stays listed for the next revoke-all (see revokeAllUserSessions).
   const deviceIds = await redis.smembers(userDevicesKey(userId));
+  if (deviceIds.length === 0) return;
   const pipeline = redis.multi();
   for (const id of deviceIds) pipeline.del(deviceKey(id));
-  pipeline.del(userDevicesKey(userId));
+  pipeline.srem(userDevicesKey(userId), ...deviceIds);
   await execOrThrow(pipeline);
 }

@@ -4,7 +4,8 @@ import { Suspense } from "react";
 import { z } from "zod";
 import { CancelBooking } from "@/components/booking/cancel-booking";
 import { CoachIcon, RoomIcon } from "@/components/icons";
-import { isMembershipActive } from "@/components/membership";
+import { isMembershipActive, pausedLine, planName } from "@/components/membership";
+import type { CancellationSource } from "@/db/schema/enums";
 import { dayKey, dayOfMonth, longDay, monthShort, timeOfDay, weekdayShort } from "@/lib/gym-time";
 import { requirePageUser } from "@/server/auth/page-guard";
 import { listMyBookings } from "@/server/data/bookings";
@@ -16,6 +17,14 @@ export const metadata: Metadata = { title: "My bookings" };
 const searchSchema = z.object({ tab: z.enum(["upcoming", "past"]).catch("upcoming") });
 
 type Booking = Awaited<ReturnType<typeof listMyBookings>>[number];
+
+const CANCELLED_BY: Record<CancellationSource, string> = {
+  member: "Cancelled",
+  staff: "Cancelled by the front desk",
+  class_cancelled: "Cancelled by the gym",
+  membership_paused: "Membership paused",
+  membership_ended: "Membership ended",
+};
 
 function BookingCard({ b, upcoming }: { b: Booking; upcoming: boolean }) {
   const key = dayKey(b.classStartsAt);
@@ -52,7 +61,7 @@ function BookingCard({ b, upcoming }: { b: Booking; upcoming: boolean }) {
         {upcoming ? (
           <CancelBooking key={b.id} bookingId={b.id} classTitle={b.classTitle} />
         ) : b.status === "cancelled" ? (
-          <span className="text-sm text-off-ink">Cancelled</span>
+          <span className="text-sm text-off-ink">{CANCELLED_BY[b.cancellationSource ?? "member"]}</span>
         ) : null}
       </div>
     </li>
@@ -68,6 +77,7 @@ async function Bookings({ searchParams }: { searchParams: PageProps<"/bookings">
   const [membership, all] = await Promise.all([getMyMembership(user), listMyBookings(user)]);
   const now = new Date();
   const active = isMembershipActive(membership, now);
+  const paused = membership?.status === "paused";
 
   const upcoming = all
     .filter((b) => b.status === "booked" && b.classStartsAt > now)
@@ -83,18 +93,20 @@ async function Bookings({ searchParams }: { searchParams: PageProps<"/bookings">
         id="membership"
         aria-labelledby="membership-heading"
         className={`mt-8 scroll-mt-24 rounded-[var(--radius-card-lg)] p-6 sm:flex sm:items-end sm:justify-between sm:p-8 ${
-          active ? "bg-accent text-on-accent" : "border border-warn/40 bg-surface"
+          active ? "bg-accent text-on-accent" : paused ? "border border-line-strong bg-surface" : "border border-warn/40 bg-surface"
         }`}
       >
         <div>
           <p className={`text-sm font-medium ${active ? "" : "text-muted"}`}>Membership</p>
           <h2 id="membership-heading" className="mt-3 font-display text-3xl font-bold tracking-tight">
-            {active ? `${membership!.plan.charAt(0).toUpperCase()}${membership!.plan.slice(1)} plan` : "No active membership"}
+            {active ? `${planName(membership!.plan)} plan` : paused ? "Membership paused" : "No active membership"}
           </h2>
           <p className={`mt-1 text-sm ${active ? "font-medium" : "text-muted"}`}>
             {active
               ? `Active until ${longDay(membership!.endsAt)}`
-              : membership
+              : paused
+                ? `${pausedLine(membership)}. Paused days are added to the end of your plan.`
+                : membership
                 ? `Your ${membership.plan} plan ended on ${longDay(membership.endsAt)}. Ask at the front desk to renew.`
                 : "Ask at the front desk to start a membership. You need one to book classes."}
           </p>
