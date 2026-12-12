@@ -17,6 +17,7 @@ const MESSAGES: Record<string, string> = {
   invalid_credentials: "That is not your current password.",
   password_reused: "Choose a password different from the temporary one.",
   too_many_attempts: "Too many attempts. Wait 15 minutes and try again.",
+  password_changed_sign_in: "Your password was changed, but we couldn't keep you signed in. Sign in with your new password.",
 };
 
 /**

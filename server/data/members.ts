@@ -1,13 +1,12 @@
 import "server-only";
-import { and, asc, count, desc, eq, gt, inArray, isNotNull, isNull, like, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, count, desc, eq, gt, inArray, isNotNull, isNull, like, ne, or, sql, type SQL } from "drizzle-orm";
 import { db } from "@/db";
 import { bookings, gymClasses, memberships, users } from "@/db/schema";
 import { ok, opsFail, type OpsResult } from "@/lib/ops-result";
-import { revokeAllUserDevices } from "@/server/auth/device";
 import { hashPassword } from "@/server/auth/password";
 import { assertCanAny, can, manageableRoles } from "@/server/auth/permissions";
 import type { SessionUser } from "@/server/auth/session";
-import { revokeAllUserSessions } from "@/server/auth/session-store";
+import { revokeAccess, revokeAccessAfterCommit } from "@/server/auth/revoke";
 import { reauthRequired, verifyStepUp } from "@/server/auth/step-up";
 import { generateTemporaryPassword, temporaryPasswordExpiry } from "@/server/auth/temp-password";
 import { AppError, forbidden, isUniqueViolation } from "@/server/errors";
@@ -22,7 +21,7 @@ import { recordAudit } from "./audit";
 import { withIdempotentTx, withLockedTx } from "./idempotent-tx";
 import { cancelCurrent, lockCurrent, releaseFutureBookings } from "./membership-lifecycle";
 import { opsError, opsTxResults } from "./ops-tx";
-import { findManageableAccount } from "./scope";
+import { coachHasUpcomingClasses, findManageableAccount } from "./scope";
 
 const profileColumns = {
   id: users.id,
@@ -41,11 +40,6 @@ export type TemporaryPasswordState = "none" | "pending" | "expired";
 function temporaryPasswordState(row: { mustChangePassword: boolean; passwordExpiresAt: Date | null }, now = new Date()): TemporaryPasswordState {
   if (!row.mustChangePassword) return "none";
   return row.passwordExpiresAt && row.passwordExpiresAt > now ? "pending" : "expired";
-}
-
-/** Sessions and trusted devices of a user. Throws if Redis fails, so the caller can retry. */
-async function revokeAccess(userId: string) {
-  await Promise.all([revokeAllUserSessions(userId), revokeAllUserDevices(userId)]);
 }
 
 /** `%`, `_` and `\` match themselves; the pattern is always a bind parameter. */
@@ -165,11 +159,23 @@ export async function getMemberDetail(user: SessionUser, memberId: unknown) {
 
 export type MemberDetail = Awaited<ReturnType<typeof getMemberDetail>>;
 
-/** Edits name, email and phone. An email change signs the account out everywhere; a taken email → 409. */
+/**
+ * Edits name, email and phone. An email change signs the account out everywhere (revoked before and after the
+ * commit, see `server/auth/revoke.ts`); a taken email → 409 before any session is touched.
+ */
 export async function updateMember(user: SessionUser, memberId: unknown, input: unknown) {
   assertCanAny(user.role, "member:update");
   const data = updateMemberSchema.parse(input);
   const account = await findManageableAccount(user, memberId);
+  if (data.email.toLowerCase() !== account.email.toLowerCase()) {
+    const [taken] = await db
+      .select({ id: users.id })
+      .from(users)
+      .where(and(eq(sql`lower(${users.email})`, data.email.toLowerCase()), ne(users.id, account.id)))
+      .limit(1);
+    if (taken) throw new AppError(409, "email_taken");
+    await revokeAccess(account.id);
+  }
 
   let emailChanged = false;
   let updated;
@@ -194,7 +200,7 @@ export async function updateMember(user: SessionUser, memberId: unknown, input: 
     if (isUniqueViolation(error, "users_email_lower_uniq")) throw new AppError(409, "email_taken");
     throw error;
   }
-  if (emailChanged) await revokeAccess(account.id);
+  if (emailChanged) await revokeAccessAfterCommit(account.id, "member.update");
   const { mustChangePassword, passwordExpiresAt, ...rest } = updated;
   return { ...rest, passwordExpiresAt, temporaryPassword: temporaryPasswordState({ mustChangePassword, passwordExpiresAt }) };
 }
@@ -252,7 +258,8 @@ export async function createAccount(user: SessionUser, input: unknown): Promise<
 /**
  * New temporary password for an account (old password and every session stop working). For a coach or staff
  * account the admin re-enters their own password (step-up), so a hijacked admin session cannot take over staff
- * accounts silently. Audited without the password.
+ * accounts silently. Audited without the password. Sessions are revoked before and after the commit (see
+ * `server/auth/revoke.ts`): once the new password is set it is always returned, even if the second revoke fails.
  */
 export async function reissueTemporaryPassword(
   user: SessionUser,
@@ -268,6 +275,7 @@ export async function reissueTemporaryPassword(
   const temporaryPassword = generateTemporaryPassword();
   const passwordHash = await hashPassword(temporaryPassword);
   const expiresAt = temporaryPasswordExpiry(new Date());
+  await revokeAccess(account.id);
 
   const result = await withLockedTx<OpsResult<{ temporaryPassword: string; expiresAt: string }>>(
     "member.reissue-password",
@@ -281,19 +289,21 @@ export async function reissueTemporaryPassword(
     },
     opsTxResults.busy,
   );
-  if (result.ok) await revokeAccess(account.id);
+  if (result.ok) await revokeAccessAfterCommit(account.id, "member.reissue-password");
   return result;
 }
 
 /**
  * Deactivates an account (admin): cancels the current membership and releases future bookings, then sets
- * `deactivated_at`. Sessions are revoked before AND after the commit (a login racing this also re-checks the
- * account after creating its session). Idempotent: a retry after a Redis failure finishes the job.
+ * `deactivated_at`. Sessions are revoked before AND after the commit (see `server/auth/revoke.ts`; a login
+ * racing this also re-checks the account after creating its session). Idempotent.
  */
 export async function deactivateMember(admin: SessionUser, memberId: unknown): Promise<OpsResult<{ changed: boolean; releasedBookings: number }>> {
   assertCanAny(admin.role, "user:deactivate");
   if (parseIdOr404(memberId) === admin.id) throw opsError("CANNOT_CHANGE_SELF");
   const account = await findManageableAccount(admin, memberId);
+  // Predictable refusal first, so it signs no one out (re-checked under the lock below).
+  if (account.role === "coach" && !account.deactivatedAt && (await coachHasUpcomingClasses(db, account.id))) throw opsError("COACH_HAS_UPCOMING_CLASSES");
   await revokeAccess(account.id);
 
   const result = await withLockedTx<OpsResult<{ changed: boolean; releasedBookings: number }>>(
@@ -302,14 +312,7 @@ export async function deactivateMember(admin: SessionUser, memberId: unknown): P
       const locked = await findManageableAccount(admin, account.id, { tx, lock: true });
       if (locked.deactivatedAt) return ok({ changed: false, releasedBookings: 0 });
       const now = new Date();
-      if (locked.role === "coach") {
-        const [upcoming] = await tx
-          .select({ id: gymClasses.id })
-          .from(gymClasses)
-          .where(and(eq(gymClasses.coachId, locked.id), gt(gymClasses.endsAt, now), isNull(gymClasses.cancelledAt)))
-          .limit(1);
-        if (upcoming) throw opsError("COACH_HAS_UPCOMING_CLASSES");
-      }
+      if (locked.role === "coach" && (await coachHasUpcomingClasses(tx, locked.id, now))) throw opsError("COACH_HAS_UPCOMING_CLASSES");
       const current = await lockCurrent(tx, locked.id);
       let releasedBookings: number;
       if (current) releasedBookings = (await cancelCurrent(tx, current, locked.id, now)).releasedBookings;
@@ -326,7 +329,7 @@ export async function deactivateMember(admin: SessionUser, memberId: unknown): P
     },
     opsTxResults.busy,
   );
-  await revokeAccess(account.id);
+  if (result.ok && result.data.changed) await revokeAccessAfterCommit(account.id, "member.deactivate");
   return result;
 }
 

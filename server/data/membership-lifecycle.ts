@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, eq, gt, inArray, lte } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNull, lte } from "drizzle-orm";
 import type { Tx } from "@/db/client";
 import { bookings, gymClasses, membershipPlans, memberships, type CancellationSource } from "@/db/schema";
 import { dayKey, dayRange } from "@/lib/gym-time";
@@ -72,7 +72,8 @@ async function lockCurrent(tx: Tx, userId: string): Promise<Row | undefined> {
 }
 
 /**
- * Cancels the user's bookings for classes that have not started yet, recording why. Locks those class rows
+ * Cancels the user's bookings for classes that have not started yet, recording why. Bookings whose attendance
+ * is already recorded (the window opens 15 minutes before the start) are history and stay booked. Locks those class rows
  * `FOR UPDATE` in ascending id order (the global lock order), then updates the bookings. Callers hold the
  * user row and (if any) the membership row lock, which blocks new bookings for this user meanwhile.
  */
@@ -81,7 +82,7 @@ export async function releaseFutureBookings(tx: Tx, userId: string, source: Canc
     .selectDistinct({ classId: bookings.classId })
     .from(bookings)
     .innerJoin(gymClasses, eq(gymClasses.id, bookings.classId))
-    .where(and(eq(bookings.userId, userId), eq(bookings.status, "booked"), gt(gymClasses.startsAt, now)))
+    .where(and(eq(bookings.userId, userId), eq(bookings.status, "booked"), isNull(bookings.attendance), gt(gymClasses.startsAt, now)))
     .orderBy(asc(bookings.classId));
   if (upcoming.length === 0) return 0;
   const classIds = upcoming.map((u) => u.classId);
@@ -101,6 +102,7 @@ export async function releaseFutureBookings(tx: Tx, userId: string, source: Canc
       and(
         eq(bookings.userId, userId),
         eq(bookings.status, "booked"),
+        isNull(bookings.attendance),
         inArray(
           bookings.classId,
           locked.map((c) => c.id),

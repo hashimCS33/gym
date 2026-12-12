@@ -1,8 +1,8 @@
 import "server-only";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, gt, inArray, isNull } from "drizzle-orm";
 import { db } from "@/db";
 import type { Tx } from "@/db/client";
-import { users } from "@/db/schema";
+import { gymClasses, users } from "@/db/schema";
 import { manageableRoles } from "@/server/auth/permissions";
 import type { SessionUser } from "@/server/auth/session";
 import { notFound } from "@/server/errors";
@@ -33,4 +33,18 @@ export async function findManageableAccount(actor: SessionUser, rawId: unknown, 
   const [row] = opts.lock ? await query.for("no key update") : await query;
   if (!row) throw notFound();
   return row;
+}
+
+/**
+ * Whether a coach still teaches a class that hasn't ended and isn't cancelled (blocks deactivation and losing the
+ * coach role). Run it unlocked before revoking sessions, so a refusal signs no one out, and again in the
+ * transaction (`createClass` locks the coach row `FOR SHARE`, so the locked answer is final).
+ */
+export async function coachHasUpcomingClasses(q: Tx | typeof db, coachId: string, now = new Date()): Promise<boolean> {
+  const [row] = await q
+    .select({ id: gymClasses.id })
+    .from(gymClasses)
+    .where(and(eq(gymClasses.coachId, coachId), gt(gymClasses.endsAt, now), isNull(gymClasses.cancelledAt)))
+    .limit(1);
+  return row !== undefined;
 }

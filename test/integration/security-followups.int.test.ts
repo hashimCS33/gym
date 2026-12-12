@@ -4,11 +4,11 @@ import { PATCH as rolePATCH } from "@/app/api/admin/users/[id]/role/route";
 import { POST as loginPOST } from "@/app/api/auth/login/route";
 import { POST as cancelPOST } from "@/app/api/bookings/[id]/cancel/route";
 import { db } from "@/db";
-import { gymClasses, users, type Role } from "@/db/schema";
+import { bookings, gymClasses, users, type Role } from "@/db/schema";
 import { DEVICE_COOKIE } from "@/server/auth/device";
 import { LOGIN_MAX_ATTEMPTS, LOGIN_MAX_ATTEMPTS_PER_EMAIL } from "@/server/auth/rate-limit";
 import { STEP_UP_MAX_ATTEMPTS } from "@/server/auth/step-up";
-import { bookClass } from "@/server/data/bookings";
+import { bookClass, cancelMyBooking } from "@/server/data/bookings";
 import { createClass as createClassData } from "@/server/data/classes";
 import { changeMyPassword, setUserRole } from "@/server/data/users";
 import { AppError } from "@/server/errors";
@@ -142,6 +142,26 @@ describe("cancelling a booking for a class that already started", () => {
 
     await signIn(admin);
     expect((await cancel(booked.data.id)).status).toBe(200);
+  });
+
+  it("records who cancelled: an admin's correction is 'staff', the member's own cancellation is 'member'", async () => {
+    const coach = await createUser("coach");
+    const member = await createUser("member");
+    const admin = await createUser("admin");
+    await createActiveMembership(member.id);
+    const book = async () => {
+      const r = await bookClass(asSession(member), { classId: (await createClass(coach.id)).id, idempotencyKey: newKey() });
+      if (!r.ok) throw new Error("setup: booking failed");
+      return r.data.id;
+    };
+    const byAdmin = await book();
+    const byMember = await book();
+    expect((await cancelMyBooking(asSession(admin), { bookingId: byAdmin, idempotencyKey: newKey() })).ok).toBe(true);
+    expect((await cancelMyBooking(asSession(member), { bookingId: byMember, idempotencyKey: newKey() })).ok).toBe(true);
+
+    const source = async (id: string) => (await db.select({ s: bookings.cancellationSource }).from(bookings).where(eq(bookings.id, id)))[0].s;
+    expect(await source(byAdmin)).toBe("staff");
+    expect(await source(byMember)).toBe("member");
   });
 });
 

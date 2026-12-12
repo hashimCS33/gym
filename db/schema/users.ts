@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { boolean, index, pgTable, text, uniqueIndex, uuid } from "drizzle-orm/pg-core";
+import { boolean, check, index, pgTable, text, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 import { timestamps, timestamptz } from "./columns";
 import { userRole } from "./enums";
 
@@ -24,5 +24,6 @@ export const users = pgTable(
   (t) => [
     uniqueIndex("users_email_lower_uniq").on(sql`lower(${t.email})`),
     index("users_name_lower_idx").on(sql`lower(${t.name})`),
+    check("users_temporary_password_has_expiry", sql`${t.mustChangePassword} = (${t.passwordExpiresAt} IS NOT NULL)`),
   ],
 );

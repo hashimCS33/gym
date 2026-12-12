@@ -35,10 +35,11 @@ export const memberships = pgTable(
       .where(sql`${t.status} IN ('active', 'paused')`),
     index("memberships_status_ends_at_idx").on(t.status, t.endsAt),
     check("memberships_ends_after_starts", sql`${t.endsAt} > ${t.startsAt}`),
-    check(
-      "memberships_paused_fields_match_status",
-      sql`(${t.status} = 'paused') = (${t.pausedAt} IS NOT NULL AND ${t.resumeOn} IS NOT NULL)`,
-    ),
+    // Each pause field on its own: a combined check would still allow an active row with only one of them.
+    check("memberships_paused_at_matches_status", sql`(${t.status} = 'paused') = (${t.pausedAt} IS NOT NULL)`),
+    check("memberships_resume_on_matches_status", sql`(${t.status} = 'paused') = (${t.resumeOn} IS NOT NULL)`),
+    // A catalog sale snapshots both; legacy rows have neither.
+    check("memberships_plan_and_price_together", sql`(${t.planId} IS NULL) = (${t.priceCents} IS NULL)`),
     // One-directional, so legacy cancelled rows without a timestamp stay valid.
     check("memberships_cancelled_at_only_when_cancelled", sql`${t.cancelledAt} IS NULL OR ${t.status} = 'cancelled'`),
     check("memberships_price_non_negative", sql`${t.priceCents} IS NULL OR ${t.priceCents} >= 0`),

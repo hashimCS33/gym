@@ -33,5 +33,9 @@ export const bookings = pgTable(
       sql`(${t.status} = 'cancelled') = (${t.cancelledAt} IS NOT NULL)`,
     ),
     check("bookings_attendance_only_when_booked", sql`${t.attendance} IS NULL OR ${t.status} = 'booked'`),
+    // `attendance_marked_by` is left out: it becomes null if the marking user is deleted.
+    check("bookings_attendance_marked_together", sql`(${t.attendance} IS NULL) = (${t.attendanceMarkedAt} IS NULL)`),
+    // One-directional, so legacy cancelled rows without a source (= the member) stay valid.
+    check("bookings_cancellation_source_only_when_cancelled", sql`${t.cancellationSource} IS NULL OR ${t.status} = 'cancelled'`),
   ],
 );

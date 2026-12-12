@@ -1,5 +1,5 @@
 import "server-only";
-import { and, desc, eq, inArray, like, lt, or, type SQL } from "drizzle-orm";
+import { and, desc, eq, inArray, like, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import { db } from "@/db";
@@ -46,18 +46,26 @@ export const AUDIT_METADATA = {
 export type AuditAction = keyof typeof AUDIT_METADATA;
 type TargetType = "user" | "plan" | "class" | "booking";
 
-/** Inserts one event inside the caller's transaction, so it commits or rolls back with the change it records. */
+/**
+ * Inserts one event inside the caller's transaction, so it commits or rolls back with the change it records.
+ * Invalid metadata is a bug in the caller, not bad user input: it throws a plain Error (logged as an internal
+ * error), never a ZodError (which the action boundary would show as "check the form").
+ */
 export async function recordAudit<A extends AuditAction>(
   tx: Tx,
   event: { actorId: string | null; action: A; targetType: TargetType; targetId: string; metadata: z.input<(typeof AUDIT_METADATA)[A]> },
 ): Promise<void> {
-  const metadata = AUDIT_METADATA[event.action].parse(event.metadata);
+  const metadata = AUDIT_METADATA[event.action].safeParse(event.metadata);
+  const targetId = idSchema.safeParse(event.targetId);
+  if (!metadata.success || !targetId.success) {
+    throw new Error(`invalid audit event: ${event.action}`, { cause: metadata.error ?? targetId.error });
+  }
   await tx.insert(auditEvents).values({
     actorId: event.actorId,
     action: event.action,
     targetType: event.targetType,
-    targetId: idSchema.parse(event.targetId),
-    metadata,
+    targetId: targetId.data,
+    metadata: metadata.data,
   });
 }
 
@@ -88,8 +96,8 @@ export async function listAuditEvents(user: SessionUser, input: unknown) {
   const filters: SQL[] = [];
   if (area) filters.push(like(auditEvents.action, `${area}.%`)); // enum value, not user text
   if (cursor) {
-    const [c] = await db.select({ createdAt: auditEvents.createdAt }).from(auditEvents).where(eq(auditEvents.id, cursor)).limit(1);
-    if (c) filters.push(or(lt(auditEvents.createdAt, c.createdAt), and(eq(auditEvents.createdAt, c.createdAt), lt(auditEvents.id, cursor))) as SQL);
+    // Compared in SQL: a JS Date would cut created_at to milliseconds and skip events sharing a timestamp.
+    filters.push(sql`(${auditEvents.createdAt}, ${auditEvents.id}) < (select c.created_at, c.id from audit_events c where c.id = ${cursor})`);
   }
   const rows = await db
     .select({ ...eventColumns, targetName: target.name })

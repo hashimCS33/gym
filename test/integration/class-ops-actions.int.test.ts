@@ -1,4 +1,5 @@
 import { revalidatePath } from "next/cache";
+import { ZodError } from "zod";
 import { describe, expect, it, vi } from "vitest";
 import { markAttendanceAction } from "@/app/(coach)/coach/actions";
 import {
@@ -9,7 +10,10 @@ import {
   updateClassAction,
   updateMemberAction,
 } from "@/app/(staff)/staff/actions";
+import { db } from "@/db";
+import { recordAudit } from "@/server/data/audit";
 import { busyError } from "@/server/data/ops-tx";
+import { AppError } from "@/server/errors";
 import { toOpsFailure } from "@/server/ops-boundary";
 import { STAFF_MUTATION_LIMIT } from "@/server/rate-limit";
 import { createActiveMembership, createClass, createUser, insertBooking, signIn, signOutLocally } from "./helpers";
@@ -97,4 +101,38 @@ describe("markAttendanceAction (coach)", () => {
 
 it("contention surfaces as BUSY with a retry hint", () => {
   expect(toOpsFailure(busyError())).toEqual({ ok: false, code: "BUSY", status: 503, retryAfter: 1 });
+});
+
+describe("server-side failures reach the logs, not the form", () => {
+  it("audit metadata that fails its own schema is an internal error and is logged (not 'check the form')", async () => {
+    const actor = await createUser("staff");
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const thrown = await db
+      .transaction((tx) =>
+        recordAudit(tx, { actorId: actor.id, action: "member.updated", targetType: "user", targetId: actor.id, metadata: { fields: ["password"] } as never }),
+      )
+      .catch((e: unknown) => e);
+    expect(toOpsFailure(thrown)).toMatchObject({ code: "INTERNAL_ERROR" });
+    expect((thrown as Error).cause).toBeInstanceOf(ZodError); // keeps which field failed, for debugging
+    expect(error).toHaveBeenCalledWith("staff action failed", expect.objectContaining({ name: "Error" }));
+    error.mockRestore();
+  });
+
+  it("an error code the action boundary does not know is logged with its code before falling back", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    expect(toOpsFailure(new AppError(422, "password_reused"))).toMatchObject({ code: "INTERNAL_ERROR" });
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/unmapped/), expect.objectContaining({ code: "password_reused", status: 422 }));
+    warn.mockRestore();
+  });
+
+  it("known codes and invalid input are not logged", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(toOpsFailure(new AppError(409, "class_started")).code).toBe("CLASS_STARTED");
+    expect(toOpsFailure(new AppError(404, "not_found")).code).toBe("NOT_FOUND");
+    expect(warn).not.toHaveBeenCalled();
+    expect(error).not.toHaveBeenCalled();
+    warn.mockRestore();
+    error.mockRestore();
+  });
 });

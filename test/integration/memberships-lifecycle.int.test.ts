@@ -1,7 +1,7 @@
 import { and, count, eq, gt } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 import { db } from "@/db";
-import { auditEvents, bookings, gymClasses, idempotencyKeys, memberships } from "@/db/schema";
+import { auditEvents, bookings, gymClasses, idempotencyKeys, memberships, users } from "@/db/schema";
 import type { OpsResult } from "@/lib/ops-result";
 import { dayKey, nextDays } from "@/lib/gym-time";
 import { bookClass, listMyBookings } from "@/server/data/bookings";
@@ -163,6 +163,16 @@ describe("selling a membership", () => {
   });
 });
 
+describe("idempotency keys are bound to the member", () => {
+  it("reusing a sale's key for another member is a mismatch, never a replay of the first member's sale", async () => {
+    const key = newKey();
+    data(await sellMembership(as(staff), member.id, { planId, startsOn: today(), idempotencyKey: key }));
+    const other = await createUser("member");
+    expect(await sellMembership(as(staff), other.id, { planId, startsOn: today(), idempotencyKey: key })).toMatchObject({ ok: false, code: "IDEMPOTENCY_MISMATCH" });
+    expect(await membershipOf(other.id)).toHaveLength(0);
+  });
+});
+
 describe("renewing", () => {
   it("adds the plan's duration to the current end date, also while paused", async () => {
     const sold = data(await sellMembership(as(staff), member.id, { planId, startsOn: today(), idempotencyKey: newKey() }));
@@ -173,6 +183,28 @@ describe("renewing", () => {
     const again = data(await renewMembership(as(staff), member.id, { planId, idempotencyKey: newKey() }));
     expect(again.status).toBe("paused");
     expect(new Date(again.endsAt).getTime() - new Date(renewed.endsAt).getTime()).toBe(30 * DAY);
+  });
+
+  it("a retried renewal (same key) applies once and replays the same answer; the same key with another plan is a mismatch", async () => {
+    const sold = data(await sellMembership(as(staff), member.id, { planId, startsOn: today(), idempotencyKey: newKey() }));
+    const key = newKey();
+    const first = data(await renewMembership(as(staff), member.id, { planId, idempotencyKey: key }));
+    const replay = data(await renewMembership(as(staff), member.id, { planId, idempotencyKey: key }));
+    expect(replay).toEqual(first);
+    const [row] = await membershipOf(member.id);
+    expect(row.endsAt.getTime() - new Date(sold.endsAt).getTime()).toBe(30 * DAY); // not 60
+
+    const { id: otherPlan } = await createPlanRow({ code: "quarterly", durationDays: 90 });
+    expect(await renewMembership(as(staff), member.id, { planId: otherPlan, idempotencyKey: key })).toMatchObject({ ok: false, code: "IDEMPOTENCY_MISMATCH" });
+    expect((await membershipOf(member.id))[0].endsAt.getTime()).toBe(row.endsAt.getTime());
+  });
+
+  it("a deactivated member or an archived plan cannot be renewed", async () => {
+    data(await sellMembership(as(staff), member.id, { planId, startsOn: today(), idempotencyKey: newKey() }));
+    const { id: archived } = await createPlanRow({ code: "old", isActive: false });
+    expect(await renewMembership(as(staff), member.id, { planId: archived, idempotencyKey: newKey() })).toMatchObject({ ok: false, code: "PLAN_INACTIVE" });
+    await db.update(users).set({ deactivatedAt: new Date() }).where(eq(users.id, member.id));
+    expect(await renewMembership(as(staff), member.id, { planId, idempotencyKey: newKey() })).toMatchObject({ ok: false, code: "MEMBER_DEACTIVATED" });
   });
 
   it("without a current membership is 409 NO_CURRENT_MEMBERSHIP", async () => {
@@ -350,8 +382,24 @@ describe("maintenance jobs", () => {
     const [after] = await membershipOf(member.id);
     expect(after).toMatchObject({ status: "active", pausedAt: null, resumeOn: null });
     expect(after.endsAt.getTime() - before.endsAt.getTime()).toBeGreaterThanOrEqual(3 * DAY);
+    expect(after.endsAt.getTime() - before.endsAt.getTime()).toBeLessThan(3 * DAY + 60_000); // exactly the paused time
     const events = await db.select({ action: auditEvents.action, actorId: auditEvents.actorId, metadata: auditEvents.metadata }).from(auditEvents).where(eq(auditEvents.action, "membership.resumed"));
     expect(events).toEqual([expect.objectContaining({ actorId: null, metadata: expect.objectContaining({ automatic: true }) })]);
     expect(await autoResumeMemberships()).toBe(0);
+  });
+
+  it("both jobs work through more rows than one batch", async () => {
+    const people = await Promise.all(Array.from({ length: 5 }, () => createUser("member")));
+    await db.insert(memberships).values(
+      people.map((p, i) =>
+        i < 3
+          ? { userId: p.id, plan: "monthly", status: "active" as const, startsAt: new Date(Date.now() - 40 * DAY), endsAt: new Date(Date.now() - DAY) }
+          : { userId: p.id, plan: "monthly", status: "paused" as const, startsAt: new Date(Date.now() - 5 * DAY), endsAt: new Date(Date.now() + 20 * DAY), pausedAt: new Date(Date.now() - DAY), resumeOn: new Date(Date.now() - 1000) },
+      ),
+    );
+    expect(await expireMemberships(new Date(), { batchSize: 2 })).toBe(3);
+    expect(await autoResumeMemberships(new Date(), { batchSize: 1 })).toBe(2);
+    const statuses = (await db.select({ s: memberships.status }).from(memberships)).map((r) => r.s).sort();
+    expect(statuses).toEqual(["active", "active", "expired", "expired", "expired"]);
   });
 });

@@ -16,7 +16,9 @@ export function toOpsFailure(error: unknown): OpsFailure {
   unstable_rethrow(error);
   if (error instanceof AppError) {
     const code = error.code.toUpperCase();
-    const mapped = isOpsCode(code) ? code : (ALIASES[code] ?? BY_STATUS[error.status] ?? "INTERNAL_ERROR");
+    const known = isOpsCode(code) ? code : ALIASES[code];
+    if (!known) console.warn("unmapped error code at the action boundary", { code: error.code, status: error.status });
+    const mapped = known ?? BY_STATUS[error.status] ?? "INTERNAL_ERROR";
     const retryAfter = Number(error.headers["Retry-After"]);
     return opsFail(mapped, Number.isFinite(retryAfter) && retryAfter > 0 ? { retryAfter } : {});
   }
@@ -47,7 +49,15 @@ export async function runStaffAction<T>(op: (user: SessionUser) => Promise<OpsRe
     const limited = await limit(user.id);
     if (limited) return limited;
     const result = await op(user);
-    if (result.ok) revalidate();
+    if (result.ok) {
+      // The change is committed: a failed re-render must not report it as failed (the client would retry it).
+      try {
+        revalidate();
+      } catch (error) {
+        unstable_rethrow(error);
+        console.error("staff action succeeded but revalidation failed", safeErrorSummary(error));
+      }
+    }
     return result;
   } catch (error) {
     return toOpsFailure(error);

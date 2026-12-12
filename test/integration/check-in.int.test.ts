@@ -95,8 +95,24 @@ describe("checkIn", () => {
   });
 });
 
+describe("repeat scans", () => {
+  it("a scan within 2 hours returns the first check-in; after 2 hours it is a new visit", async () => {
+    await createActiveMembership(member.id);
+    const first = await checkIn(as(staff), member.id);
+    if (first.status !== "checked_in") throw new Error("setup: check-in failed");
+    expect(await checkIn(as(staff), member.id)).toMatchObject({ status: "checked_in", checkInId: first.checkInId, repeated: true });
+
+    // Move the first visit to just past the window.
+    await db.update(checkIns).set({ checkedInAt: new Date(Date.now() - 2 * 60 * 60 * 1000 - 1000) }).where(eq(checkIns.id, first.checkInId));
+    const later = await checkIn(as(staff), member.id);
+    expect(later).toMatchObject({ status: "checked_in", repeated: false });
+    if (later.status === "checked_in") expect(later.checkInId).not.toBe(first.checkInId);
+    expect(await db.select().from(checkIns)).toHaveLength(2);
+  });
+});
+
 describe("checkInByQuery", () => {
-  it("one match checks in; several ask the desk to choose; none says so", async () => {
+  it("an exact email checks in; a partial match asks the desk to choose; none says so", async () => {
     await createActiveMembership(member.id);
     const [{ email }] = await db.select({ email: users.email }).from(users).where(eq(users.id, member.id));
     expect(await checkInByQuery(as(staff), { query: email })).toMatchObject({ kind: "result", outcome: { status: "checked_in" } });
@@ -104,6 +120,21 @@ describe("checkInByQuery", () => {
     await createUser("member");
     expect(await checkInByQuery(as(staff), { query: "member" })).toMatchObject({ kind: "choose", candidates: expect.any(Array) });
     expect(await checkInByQuery(as(staff), { query: "zzz-nobody" })).toEqual({ kind: "no_match" });
+  });
+
+  it("a single partial match is offered to confirm, never checked in silently", async () => {
+    await createActiveMembership(member.id);
+    const [{ name }] = await db.select({ name: users.name }).from(users).where(eq(users.id, member.id));
+    const partial = name.slice(0, -1); // e.g. "member 1" -> "member " matches only this member
+    expect(await checkInByQuery(as(staff), { query: partial })).toEqual({ kind: "choose", candidates: [{ id: member.id, name, email: expect.any(String) }] });
+    expect(await db.select().from(checkIns)).toHaveLength(0);
+    expect(await db.select().from(auditEvents)).toHaveLength(0);
+  });
+
+  it("an exact phone number checks in straight away", async () => {
+    await createActiveMembership(member.id);
+    await db.update(users).set({ phone: "+15550001111" }).where(eq(users.id, member.id));
+    expect(await checkInByQuery(as(staff), { query: "+15550001111" })).toMatchObject({ kind: "result", outcome: { status: "checked_in" } });
   });
 
   it("never offers coach, staff or admin accounts, even to admins", async () => {

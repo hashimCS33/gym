@@ -1,6 +1,6 @@
 import { render as rtlRender, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "@/components/booking/toast";
 import { ok, opsFail } from "@/lib/ops-result";
 import { MemberActions, type MemberActionsProps } from "./member-actions";
@@ -18,7 +18,8 @@ const actions = vi.hoisted(() => ({
   reactivateMemberAction: vi.fn(),
 }));
 vi.mock("@/app/(staff)/staff/actions", () => actions);
-vi.mock("next/navigation", () => ({ useRouter: () => ({ replace: vi.fn(), push: vi.fn(), refresh: vi.fn(), prefetch: vi.fn() }) }));
+const router = vi.hoisted(() => ({ replace: vi.fn(), push: vi.fn(), refresh: vi.fn(), prefetch: vi.fn() }));
+vi.mock("next/navigation", () => ({ useRouter: () => router }));
 
 const MEMBER_ID = "9b2f6c1e-1d3a-4c5b-8e7f-0a1b2c3d4e5f";
 const PLAN = { id: "1b2f6c1e-1d3a-4c5b-8e7f-0a1b2c3d4e5f", code: "monthly", name: "Monthly", durationDays: 30, priceCents: 4900, currency: "USD" };
@@ -36,7 +37,16 @@ function props(overrides: Partial<MemberActionsProps> = {}): MemberActionsProps 
   };
 }
 
-beforeEach(() => Object.values(actions).forEach((a) => a.mockReset()));
+beforeEach(() => [...Object.values(actions), ...Object.values(router)].forEach((a) => a.mockReset()));
+
+type RenewCall = [string, { planId: string; idempotencyKey: string }];
+
+async function renew(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(screen.getByRole("button", { name: "Renew" }));
+  await user.click(screen.getByRole("button", { name: "Renew with Monthly" }));
+}
+
+afterEach(() => vi.restoreAllMocks());
 
 describe("<MemberActions>", () => {
   it("states the consequence before cancelling; Keep sends nothing", async () => {
@@ -84,6 +94,33 @@ describe("<MemberActions>", () => {
     const [[, a], [, b]] = actions.sellMembershipAction.mock.calls as [[string, { idempotencyKey: string; startsOn: string; planId: string }], [string, { idempotencyKey: string }]];
     expect(a).toMatchObject({ planId: PLAN.id, startsOn: "2030-01-10" });
     expect(a.idempotencyKey).toBe(b.idempotencyKey);
+  });
+
+  it("a lost response (the request throws) does not claim nothing changed: it refreshes and the retry reuses the key", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    actions.renewMembershipAction.mockRejectedValueOnce(new TypeError("Failed to fetch")).mockResolvedValueOnce(ok({ id: "m" }));
+    render(<MemberActions {...props()} />);
+    await renew(user);
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toMatch(/couldn't confirm/i);
+    expect(alert.textContent).not.toMatch(/nothing was changed/i);
+    expect(router.refresh).toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: "Renew with Monthly" }));
+    const [[, a], [, b]] = actions.renewMembershipAction.mock.calls as RenewCall[];
+    expect(b.idempotencyKey).toBe(a.idempotencyKey);
+  });
+
+  it("after a successful renewal, renewing again is a new intent with a new key (never a silent replay)", async () => {
+    const user = userEvent.setup();
+    actions.renewMembershipAction.mockResolvedValue(ok({ id: "m" }));
+    render(<MemberActions {...props()} />);
+    await renew(user);
+    await screen.findByText(/Membership renewed/);
+    await renew(user);
+    const [[, a], [, b]] = actions.renewMembershipAction.mock.calls as RenewCall[];
+    expect(b.idempotencyKey).not.toBe(a.idempotencyKey);
   });
 
   it("a paused membership offers Resume instead of Pause", () => {

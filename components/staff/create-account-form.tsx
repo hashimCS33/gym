@@ -7,6 +7,7 @@ import { Spinner } from "@/components/icons";
 import { OneTimePassword } from "./one-time-password";
 import { btnPrimary, btnQuiet, field, label } from "./ui";
 import { useOpsAction } from "./use-ops-action";
+import { PERSON_NAME_MAX } from "@/lib/limits";
 
 type Created = {
   account: { id: string; name: string; role: string };
@@ -66,7 +67,7 @@ export function CreateAccountForm({ canChooseRole }: { canChooseRole: boolean })
         <label htmlFor="account-name" className={label}>
           Full name
         </label>
-        <input id="account-name" name="name" required maxLength={100} autoComplete="off" className={field} />
+        <input id="account-name" name="name" required maxLength={PERSON_NAME_MAX} autoComplete="off" className={field} />
       </div>
       <div className="flex flex-col gap-1.5">
         <label htmlFor="account-email" className={label}>

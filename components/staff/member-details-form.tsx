@@ -6,6 +6,7 @@ import { useToast } from "@/components/booking/toast";
 import { Spinner } from "@/components/icons";
 import { btnGhost, btnPrimary, btnQuiet, field, label } from "./ui";
 import { useOpsAction } from "./use-ops-action";
+import { PERSON_NAME_MAX } from "@/lib/limits";
 
 type Details = { id: string; name: string; email: string; phone: string | null };
 
@@ -43,7 +44,7 @@ export function MemberDetailsForm({ member }: { member: Details }) {
         <label htmlFor="edit-name" className={label}>
           Full name
         </label>
-        <input id="edit-name" name="name" defaultValue={member.name} required maxLength={100} className={field} />
+        <input id="edit-name" name="name" defaultValue={member.name} required maxLength={PERSON_NAME_MAX} className={field} />
       </div>
       <div className="flex flex-col gap-1.5">
         <label htmlFor="edit-email" className={label}>

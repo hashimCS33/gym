@@ -2,13 +2,14 @@
 
 import { useRouter } from "next/navigation";
 import { useRef, useState, useTransition } from "react";
-import { isTransient, opsMessage } from "@/lib/ops-messages";
-import { opsFail, type OpsResult } from "@/lib/ops-result";
+import { isTransient, opsMessage, UNCONFIRMED_MESSAGE } from "@/lib/ops-messages";
+import type { OpsResult } from "@/lib/ops-result";
 
 /**
  * Runs one Server Action at a time and turns refusals into a message. For idempotent operations, `key(payload)`
  * returns the same idempotency key while the payload is unchanged and the last attempt was transient, so a retry
- * can never apply twice; a changed payload or a final answer starts a new intent.
+ * can never apply twice; a changed payload or a final answer starts a new intent. A request that throws keeps
+ * the intent (so a retry replays rather than repeats) and refreshes the page, since its outcome is unknown.
  */
 export function useOpsAction() {
   const router = useRouter();
@@ -31,8 +32,11 @@ export function useOpsAction() {
       let result: OpsResult<T>;
       try {
         result = await call();
-      } catch {
-        result = opsFail("INTERNAL_ERROR");
+      } catch (thrown) {
+        console.error("action outcome unknown", thrown);
+        router.refresh();
+        setError(UNCONFIRMED_MESSAGE);
+        return;
       } finally {
         inFlight.current = false;
       }

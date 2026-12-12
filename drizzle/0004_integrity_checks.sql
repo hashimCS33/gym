@@ -1,0 +1,7 @@
+ALTER TABLE "memberships" DROP CONSTRAINT "memberships_paused_fields_match_status";--> statement-breakpoint
+ALTER TABLE "users" ADD CONSTRAINT "users_temporary_password_has_expiry" CHECK ("users"."must_change_password" = ("users"."password_expires_at" IS NOT NULL));--> statement-breakpoint
+ALTER TABLE "memberships" ADD CONSTRAINT "memberships_paused_at_matches_status" CHECK (("memberships"."status" = 'paused') = ("memberships"."paused_at" IS NOT NULL));--> statement-breakpoint
+ALTER TABLE "memberships" ADD CONSTRAINT "memberships_resume_on_matches_status" CHECK (("memberships"."status" = 'paused') = ("memberships"."resume_on" IS NOT NULL));--> statement-breakpoint
+ALTER TABLE "memberships" ADD CONSTRAINT "memberships_plan_and_price_together" CHECK (("memberships"."plan_id" IS NULL) = ("memberships"."price_cents" IS NULL));--> statement-breakpoint
+ALTER TABLE "bookings" ADD CONSTRAINT "bookings_attendance_marked_together" CHECK (("bookings"."attendance" IS NULL) = ("bookings"."attendance_marked_at" IS NULL));--> statement-breakpoint
+ALTER TABLE "bookings" ADD CONSTRAINT "bookings_cancellation_source_only_when_cancelled" CHECK ("bookings"."cancellation_source" IS NULL OR "bookings"."status" = 'cancelled');

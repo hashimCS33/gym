@@ -2,7 +2,7 @@ import "server-only";
 import { eq, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { users } from "@/db/schema";
-import { AppError } from "@/server/errors";
+import { AppError, safeErrorSummary } from "@/server/errors";
 import { loginSchema } from "@/server/validation";
 import { isTrustedDevice, issueDeviceToken } from "./device";
 import { getDummyHash, verifyPassword } from "./password";
@@ -78,6 +78,15 @@ export async function login(
   return { token, user: sessionUser, deviceToken: await issueDeviceToken(user.id, email, deviceToken) };
 }
 
+/**
+ * Deletes this browser's session. Never throws: callers always clear the cookie afterwards, so a Redis outage
+ * cannot leave a user stuck signed in (the orphaned session record then simply idles out). Failures are logged.
+ */
 export async function logout(token: string | undefined): Promise<void> {
-  if (token) await deleteSession(token);
+  if (!token) return;
+  try {
+    await deleteSession(token);
+  } catch (error) {
+    console.error("logout: session delete failed", safeErrorSummary(error));
+  }
 }

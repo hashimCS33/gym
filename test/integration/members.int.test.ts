@@ -15,6 +15,7 @@ import {
   reissueTemporaryPassword,
   updateMember,
 } from "@/server/data/members";
+import { listMemberHistory } from "@/server/data/audit";
 import { redis } from "@/server/redis";
 import { createActiveMembership, createClass, createUser, insertBooking, jsonRequest, newKey, PASSWORD } from "./helpers";
 
@@ -190,6 +191,30 @@ describe("member detail and profile", () => {
     expect(detail.bookings).toHaveLength(1);
     expect(detail.upcomingBookings).toBe(1);
     expect(JSON.stringify(detail)).not.toMatch(/argon2|passwordHash/);
+  });
+
+  it("an admin cannot read or change another admin's account (404), and nothing is touched", async () => {
+    const admin = await createUser("admin");
+    const other = await createUser("admin");
+    const token = await createSession({ id: other.id, role: "admin" });
+    await expect(getMemberDetail(as(admin), other.id)).rejects.toMatchObject({ status: 404 });
+    await expect(listMemberHistory(as(admin), other.id)).rejects.toMatchObject({ status: 404 });
+    await expect(updateMember(as(admin), other.id, { name: "Taken Over", email: "attacker@example.com" })).rejects.toMatchObject({ status: 404 });
+    await expect(reissueTemporaryPassword(as(admin), other.id, { currentPassword: PASSWORD })).rejects.toMatchObject({ status: 404 });
+    await expect(reactivateMember(as(admin), other.id)).rejects.toMatchObject({ status: 404 });
+
+    const [row] = await db.select({ email: users.email, mustChangePassword: users.mustChangePassword }).from(users).where(eq(users.id, other.id));
+    expect(row).toEqual({ email: other.email, mustChangePassword: false });
+    expect(await readSession(token)).not.toBeNull();
+  });
+
+  it("members and coaches cannot read or edit member records (403)", async () => {
+    const m = await createUser("member");
+    for (const role of ["member", "coach"] as const) {
+      const u = as(await createUser(role));
+      await expect(getMemberDetail(u, m.id)).rejects.toMatchObject({ status: 403 });
+      await expect(updateMember(u, m.id, { name: "X", email: "x@example.com" })).rejects.toMatchObject({ status: 403 });
+    }
   });
 
   it("staff on a coach, staff or admin record, or an unknown id, get 404", async () => {

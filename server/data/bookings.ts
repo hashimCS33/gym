@@ -182,15 +182,21 @@ export async function cancelMyBooking(user: SessionUser, input: unknown): Promis
       .where(eq(gymClasses.id, target.classId))
       .for("update");
 
-    const [booking] = await tx.select(bookingColumns).from(bookings).where(scope).for("update");
+    const [booking] = await tx
+      .select({ ...bookingColumns, attendance: bookings.attendance })
+      .from(bookings)
+      .where(scope)
+      .for("update");
     if (!booking) return fail("NOT_FOUND");
     if (booking.status === "cancelled") return ok(toBookingDto(booking));
     // Members cannot release a spot once the class has started; admins (`:any`) can, for corrections.
     if (!can(user.role, "booking:cancel:any") && gymClass.startsAt <= new Date()) return fail("CLASS_STARTED");
+    // Recorded attendance (marking opens 15 minutes before the start) is history: never cancel it away.
+    if (booking.attendance !== null) return fail("ATTENDANCE_RECORDED");
 
     const [updated] = await tx
       .update(bookings)
-      .set({ status: "cancelled", cancelledAt: new Date() })
+      .set({ status: "cancelled", cancelledAt: new Date(), cancellationSource: booking.userId === user.id ? "member" : "staff" })
       .where(eq(bookings.id, booking.id))
       .returning(bookingColumns);
     return ok(toBookingDto(updated));

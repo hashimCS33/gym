@@ -2,6 +2,7 @@ import { z } from "zod";
 import { classType, userRole } from "@/db/schema/enums";
 import { dayKey, nextDays } from "@/lib/gym-time";
 import { notFound } from "@/server/errors";
+import { PERSON_NAME_MAX } from "@/lib/limits";
 
 // Boundary schemas for all client input. Always `.strict()` (z.strictObject): unknown keys are rejected,
 // so clients can never smuggle `userId`, `role` or other fields into writes.
@@ -136,7 +137,7 @@ export const pauseMembershipSchema = z.strictObject({ resumeOn: dayWithin(1, 90)
 
 /** E.164, e.g. +31612345678. */
 const phoneSchema = z.string().regex(/^\+[1-9]\d{6,14}$/);
-const personName = z.string().trim().min(1).max(80);
+const personName = z.string().trim().min(1).max(PERSON_NAME_MAX);
 
 /** Front desk creates a member; only admins (`user:create:staff`) may pass a role other than member. */
 export const createAccountSchema = z.strictObject({

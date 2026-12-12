@@ -98,8 +98,9 @@ export type CheckInLookup =
   | { kind: "no_match" };
 
 /**
- * One search box at the desk: a prefix of a member's name, email or phone. Exactly one match (or one exact email
- * or phone match) checks in straight away; several are offered to choose from. Members only.
+ * One search box at the desk: a prefix of a member's name, email or phone. Only an exact email or phone match
+ * checks in straight away; any partial match (even a single one) is offered to confirm, so a half-typed name
+ * never checks in the wrong person. Members only.
  */
 export async function checkInByQuery(user: SessionUser, input: unknown): Promise<CheckInLookup> {
   assertCanAny(user.role, "checkin:create");
@@ -120,7 +121,6 @@ export async function checkInByQuery(user: SessionUser, input: unknown): Promise
 
   if (candidates.length === 0) return { kind: "no_match" };
   const exact = candidates.filter((c) => c.email.toLowerCase() === q || c.phone === query);
-  const pick = candidates.length === 1 ? candidates[0] : exact.length === 1 ? exact[0] : null;
-  if (pick) return { kind: "result", outcome: await checkIn(user, pick.id) };
+  if (exact.length === 1) return { kind: "result", outcome: await checkIn(user, exact[0].id) };
   return { kind: "choose", candidates: candidates.slice(0, 8).map(({ id, name, email }) => ({ id, name, email })) };
 }

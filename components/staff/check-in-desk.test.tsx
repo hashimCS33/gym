@@ -23,7 +23,7 @@ async function scan(text: string) {
 beforeEach(() => Object.values(actions).forEach((a) => a.mockReset()));
 
 describe("<CheckInDesk>", () => {
-  it("Enter checks in and announces a lime result; the field is cleared for the next member", async () => {
+  it("Enter checks in and announces the result assertively; the field is cleared for the next member", async () => {
     actions.checkInByQueryAction.mockResolvedValue(
       ok({ kind: "result", outcome: { status: "checked_in", checkInId: "c", repeated: false, member: alice, membership: { plan: "Monthly", status: "active", endsAt: new Date("2031-01-04T00:00:00Z"), resumeOn: null } } }),
     );
@@ -36,7 +36,7 @@ describe("<CheckInDesk>", () => {
     expect((screen.getByLabelText("Member name, email or phone") as HTMLInputElement).value).toBe("");
   });
 
-  it("a paused membership is an orange 'Not checked in' with the resume date", async () => {
+  it("a paused membership is 'Not checked in' with the resume date", async () => {
     actions.checkInByQueryAction.mockResolvedValue(
       ok({ kind: "result", outcome: { status: "denied", reason: "paused", member: alice, membership: { plan: "Monthly", status: "paused", endsAt: new Date("2031-02-01T00:00:00Z"), resumeOn: new Date("2031-01-02T00:00:00Z") } } }),
     );
@@ -66,6 +66,6 @@ describe("<CheckInDesk>", () => {
     await scan("zzz");
     expect(await screen.findByText(/No member matches “zzz”/)).toBeTruthy();
     await scan("bob");
-    expect(await screen.findByText(/Too many changes/)).toBeTruthy();
+    expect(await screen.findByText(/Wait 30 seconds/)).toBeTruthy();
   });
 });

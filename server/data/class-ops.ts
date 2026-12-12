@@ -1,6 +1,6 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
-import { and, asc, count, eq, isNull } from "drizzle-orm";
+import { and, asc, count, eq, isNotNull, isNull } from "drizzle-orm";
 import { db } from "@/db";
 import type { Tx } from "@/db/client";
 import { bookings, gymClasses, users } from "@/db/schema";
@@ -124,7 +124,8 @@ export async function updateClass(admin: SessionUser, classId: unknown, input: u
 /**
  * Cancels a future class (admin) and every booking on it (source `class_cancelled`), in one transaction under
  * the class lock, so no booking can commit afterwards (`bookClass` re-checks `cancelled_at` under that lock).
- * Cancelling an already cancelled class changes nothing.
+ * Cancelling an already cancelled class changes nothing. Once attendance is recorded on any booking (from 15
+ * minutes before the start) the class is happening: 409 ATTENDANCE_RECORDED, so that history is never erased.
  */
 export async function cancelClass(admin: SessionUser, classId: unknown, input: unknown) {
   assertCanAny(admin.role, "class:manage");
@@ -138,6 +139,12 @@ export async function cancelClass(admin: SessionUser, classId: unknown, input: u
       if (current.cancelledAt) return { changed: false, releasedBookings: 0 };
       const now = new Date();
       if (current.startsAt <= now) throw opsError("CLASS_STARTED");
+      const [marked] = await tx
+        .select({ id: bookings.id })
+        .from(bookings)
+        .where(and(eq(bookings.classId, id), eq(bookings.status, "booked"), isNotNull(bookings.attendance)))
+        .limit(1);
+      if (marked) throw opsError("ATTENDANCE_RECORDED");
 
       const released = await tx
         .update(bookings)

@@ -1,4 +1,5 @@
 import { eq, sql } from "drizzle-orm";
+import { vi } from "vitest";
 import { db } from "@/db";
 import { bookings, gymClasses, membershipPlans, memberships, users, type ClassType, type Role } from "@/db/schema";
 import { getEnv } from "@/env";
@@ -131,4 +132,21 @@ export async function createPlanRow(overrides: Partial<{ code: string; name: str
 export async function insertBooking(userId: string, classId: string) {
   const [row] = await db.insert(bookings).values({ userId, classId }).returning({ id: bookings.id });
   return row;
+}
+
+/**
+ * Simulates Redis failing during "revoke all sessions" of one user: the nth lookups of that user's session set
+ * (counted from 1, in call order) reject; everything else hits real Redis. Restore with `mockRestore()`.
+ */
+export function failSessionRevokes(userId: string, failOn: (nth: number) => boolean) {
+  const original = redis.smembers.bind(redis);
+  let calls = 0;
+  const fake = (key: string) => {
+    if (key === `app:user-sessions:${userId}`) {
+      calls += 1;
+      if (failOn(calls)) return Promise.reject(new Error("redis down"));
+    }
+    return original(key);
+  };
+  return vi.spyOn(redis, "smembers").mockImplementation(fake as unknown as typeof redis.smembers);
 }

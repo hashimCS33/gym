@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 import { db } from "@/db";
 import { auditEvents, membershipPlans } from "@/db/schema";
@@ -99,11 +99,12 @@ describe("audit trail", () => {
         db.transaction((tx) =>
           recordAudit(tx, { actorId: admin.id, action: "plan.created", targetType: "plan", targetId: target, metadata: metadata as { planCode: string } }),
         ),
-      ).rejects.toMatchObject({ name: "ZodError" });
+      ).rejects.toThrow("invalid audit event: plan.created");
     }
     await expect(
       db.transaction((tx) => recordAudit(tx, { actorId: admin.id, action: "password.reissued", targetType: "user", targetId: target, metadata: { temporaryPassword: "X" } as unknown as Record<string, never> })),
-    ).rejects.toMatchObject({ name: "ZodError" });
+    ).rejects.toThrow("invalid audit event: password.reissued");
+    expect(await db.select().from(auditEvents)).toHaveLength(0);
   });
 
   it("only admins read the full trail; it shows actor and target names", async () => {
@@ -140,5 +141,29 @@ describe("audit trail", () => {
     expect(history.map((h) => h.action)).toEqual(["membership.cancelled"]);
     await expect(listMemberHistory(as(staff), coach.id)).rejects.toMatchObject({ status: 404 });
     await expect(listMemberHistory(as(member), member.id)).rejects.toMatchObject({ status: 403 });
+  });
+});
+
+describe("audit trail paging", () => {
+  it("pages through events that share one microsecond timestamp (one transaction) without dropping any", async () => {
+    const admin = await createUser("admin");
+    const member = await createUser("member");
+    // A job writes many events in one transaction: Postgres gives them all the same now() (microseconds).
+    await db.transaction(async (tx) => {
+      for (let i = 0; i < 60; i++) {
+        await recordAudit(tx, { actorId: null, action: "password.reissued", targetType: "user", targetId: member.id, metadata: {} });
+      }
+    });
+    const stamps = await db.selectDistinct({ t: sql<string>`${auditEvents.createdAt}::text` }).from(auditEvents);
+    expect(stamps).toHaveLength(1); // the precondition this test depends on
+
+    const first = await listAuditEvents(as(admin), {});
+    expect(first.items).toHaveLength(50);
+    expect(first.nextCursor).not.toBeNull();
+    const second = await listAuditEvents(as(admin), { cursor: first.nextCursor });
+    expect(second.items).toHaveLength(10);
+    expect(second.nextCursor).toBeNull();
+    const ids = new Set([...first.items, ...second.items].map((e) => e.id));
+    expect(ids.size).toBe(60);
   });
 });

@@ -108,11 +108,15 @@ export async function deleteSession(token: string): Promise<void> {
   await deleteSessionById(sessionId, userId);
 }
 
-/** Revokes every session of a user (password change, role change). */
+/**
+ * Revokes every session of a user (password change, role change). Removes only the ids it read from the index,
+ * never the whole index: a session a racing login adds meanwhile stays listed, so the next revoke-all ends it.
+ */
 export async function revokeAllUserSessions(userId: string): Promise<void> {
   const sessionIds = await redis.smembers(userSessionsKey(userId));
+  if (sessionIds.length === 0) return;
   const pipeline = redis.multi();
   for (const id of sessionIds) pipeline.del(sessionKey(id));
-  pipeline.del(userSessionsKey(userId));
+  pipeline.srem(userSessionsKey(userId), ...sessionIds);
   await execOrThrow(pipeline);
 }

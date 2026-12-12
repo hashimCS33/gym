@@ -5,8 +5,8 @@ import { startTransition, useOptimistic, useState, useTransition } from "react";
 import { markAttendanceAction } from "@/app/(coach)/coach/actions";
 import { useToast } from "@/components/booking/toast";
 import type { AttendanceWindow } from "@/lib/attendance";
-import { opsMessage } from "@/lib/ops-messages";
-import { opsFail, type OpsResult } from "@/lib/ops-result";
+import { opsMessage, UNCONFIRMED_MESSAGE } from "@/lib/ops-messages";
+import type { OpsResult } from "@/lib/ops-result";
 
 type Attendance = "attended" | "no_show";
 
@@ -36,8 +36,10 @@ export function AttendanceToggle({ bookingId, name, initial, window }: { booking
       let result: OpsResult<{ attendance: Attendance }>;
       try {
         result = await markAttendanceAction(bookingId, { attendance: value });
-      } catch {
-        result = opsFail("INTERNAL_ERROR");
+      } catch (thrown) {
+        console.error("attendance outcome unknown", thrown);
+        router.refresh();
+        return say(`${name}: ${UNCONFIRMED_MESSAGE}`, "warn");
       }
       if (result.ok) {
         const next = result.data.attendance;

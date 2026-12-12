@@ -59,4 +59,12 @@ describe("<CreateAccountForm>", () => {
     render(<CreateAccountForm canChooseRole />);
     expect(screen.getByLabelText("Role")).toBeTruthy();
   });
+
+  it("the name field stops at the length the server accepts, so a long name is never refused after submit", async () => {
+    const user = userEvent.setup();
+    render(<CreateAccountForm canChooseRole={false} />);
+    const name = screen.getByLabelText("Full name") as HTMLInputElement;
+    await user.type(name, "x".repeat(95));
+    expect(name.value).toHaveLength(80);
+  });
 });

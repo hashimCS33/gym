@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createUser, jsonRequest, signInPendingPasswordChange } from "./helpers";
+import { createUser, jsonRequest, signIn, signInPendingPasswordChange } from "./helpers";
 
 // Every Route Handler and every exported Server Action, found by file convention, so new endpoints are covered
 // automatically. Signed out → 401 / UNAUTHENTICATED; a temporary-password session → password_change_required
@@ -11,7 +11,15 @@ const PUBLIC_ROUTES = new Set(["POST /app/api/auth/login/route.ts", "POST /app/a
 const PENDING_ALLOWED_ROUTES = new Set(["POST /app/api/account/password/route.ts"]);
 const PUBLIC_ACTIONS = new Set(["/app/login/actions.ts#loginAction", "/app/login/actions.ts#logoutAction", "/app/account/actions.ts#signOutAction"]);
 const PENDING_ALLOWED_ACTIONS = new Set(["/app/account/actions.ts#changePasswordAction"]);
+// Staff-area actions only admins may run. A staff session must get FORBIDDEN for exactly these.
+const ADMIN_ONLY_ACTIONS = new Set(
+  ["deactivateMemberAction", "reactivateMemberAction", "createPlanAction", "updatePlanAction", "setPlanActiveAction", "createClassAction", "updateClassAction", "cancelClassAction"].map(
+    (name) => `/app/(staff)/staff/actions.ts#${name}`,
+  ),
+);
 const METHODS = ["GET", "POST", "PATCH", "PUT", "DELETE"];
+const ROUTE_COUNT = 12;
+const ACTION_COUNT = 25;
 
 const uuid = "00000000-0000-4000-8000-000000000000";
 const ctx = { params: Promise.resolve({ id: uuid }) };
@@ -35,9 +43,9 @@ function outcome(value: unknown): string {
 }
 
 describe("boundary sweep", () => {
-  it("finds the endpoints", () => {
-    expect(routes.length).toBeGreaterThanOrEqual(12);
-    expect(actions.length).toBeGreaterThanOrEqual(10);
+  it("finds every endpoint (exact counts: a glob that silently stops matching must fail here; update on purpose)", () => {
+    expect(routes.length).toBe(ROUTE_COUNT);
+    expect(actions.length).toBe(ACTION_COUNT);
   });
 
   it.each(routes.filter((r) => !PUBLIC_ROUTES.has(r.key)).map((r) => [r.key, r] as const))("%s: signed out → 401", async (_key, r) => {
@@ -69,4 +77,24 @@ describe("boundary sweep", () => {
       expect(key.includes("(member)") ? ["FORBIDDEN"] : ["PASSWORD_CHANGE_REQUIRED"]).toContain(outcome(result));
     },
   );
+
+  const staffArea = actions.filter((a) => a.key.startsWith("/app/(staff)/"));
+  const coachArea = actions.filter((a) => a.key.startsWith("/app/(coach)/"));
+
+  it.each(staffArea.flatMap((a) => (["member", "coach"] as const).map((role) => [a.key, role, a] as const)))("%s: a %s session → FORBIDDEN", async (_key, role, a) => {
+    await signIn(await createUser(role));
+    expect(outcome(await a.fn(...actionArgs))).toBe("FORBIDDEN");
+  });
+
+  it.each(coachArea.flatMap((a) => (["member", "staff"] as const).map((role) => [a.key, role, a] as const)))("%s: a %s session → FORBIDDEN", async (_key, role, a) => {
+    await signIn(await createUser(role));
+    expect(outcome(await a.fn(...actionArgs))).toBe("FORBIDDEN");
+  });
+
+  it.each(staffArea.map((a) => [a.key, a] as const))("%s: a staff session is FORBIDDEN only for admin-only actions", async (key, a) => {
+    await signIn(await createUser("staff"));
+    const result = outcome(await a.fn(...actionArgs));
+    if (ADMIN_ONLY_ACTIONS.has(key)) expect(result).toBe("FORBIDDEN");
+    else expect(result).not.toBe("FORBIDDEN");
+  });
 });
