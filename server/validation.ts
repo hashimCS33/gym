@@ -58,7 +58,11 @@ export const createClassSchema = z
   })
   .refine((v) => v.endsAt > v.startsAt, { path: ["endsAt"], message: "must be after startsAt" });
 
-export const setRoleSchema = z.strictObject({ role: z.enum(userRole.enumValues) });
+/** `currentPassword` is the acting admin's own password, required only for changes to or from `admin`. */
+export const setRoleSchema = z.strictObject({
+  role: z.enum(userRole.enumValues),
+  currentPassword: z.string().min(1).max(256).optional(),
+});
 
 /**
  * `/schedule` search params. Not strict on purpose: a page cannot answer 400, and links may carry unrelated

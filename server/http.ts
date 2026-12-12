@@ -2,6 +2,7 @@ import "server-only";
 import { unstable_rethrow } from "next/navigation";
 import { NextResponse } from "next/server";
 import { ZodError } from "zod";
+import { getEnv } from "@/env";
 import { AppError, forbidden, safeErrorSummary } from "@/server/errors";
 
 export type IdContext = { params: Promise<{ id: string }> };
@@ -63,13 +64,23 @@ export async function readJson(req: Request): Promise<unknown> {
   }
 }
 
+export const DEFAULT_TRUSTED_PROXY_HOPS = 1;
+
 /**
- * Best-effort client IP for rate limiting. Uses the RIGHTMOST X-Forwarded-For entry: the one appended
- * by the nearest proxy. The leftmost entry is client-controlled whenever a proxy appends (nginx default),
- * which would let attackers rotate fake IPs to evade limits. Login is also capped per email (rate-limit.ts),
- * so a forged IP can never lift the per-account limit.
+ * Best-effort client IP for rate limiting. Each trusted proxy appends the address it received the request
+ * from, so with N trusted proxies the client is the Nth entry from the RIGHT. Entries further left are
+ * client-controlled (forgeable), which would let attackers rotate fake IPs to evade limits. With fewer
+ * entries than N (misconfiguration), every entry was proxy-appended, so the leftmost is used. N = 0 ignores
+ * X-Forwarded-For. Login is also capped per email (rate-limit.ts), so a forged IP never lifts that limit.
  */
-export function clientIp(headers: Headers): string {
-  const hops = headers.get("x-forwarded-for")?.split(",").map((h) => h.trim()).filter(Boolean) ?? [];
-  return (hops.at(-1) || headers.get("x-real-ip") || "unknown").slice(0, 64);
+export function clientIp(
+  headers: Headers,
+  trustedHops: number = getEnv().TRUSTED_PROXY_HOPS ?? DEFAULT_TRUSTED_PROXY_HOPS,
+): string {
+  if (trustedHops > 0) {
+    const hops = headers.get("x-forwarded-for")?.split(",").map((h) => h.trim()).filter(Boolean) ?? [];
+    const ip = hops[Math.max(0, hops.length - trustedHops)];
+    if (ip) return ip.slice(0, 64);
+  }
+  return (headers.get("x-real-ip") || "unknown").slice(0, 64);
 }

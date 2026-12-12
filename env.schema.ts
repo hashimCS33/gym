@@ -9,6 +9,11 @@ export const envSchema = z.object({
   REDIS_URL: z.url({ protocol: /^rediss?$/ }),
   /** Postgres pool size. Optional; `db/index.ts` falls back to 10. Integration tests raise it for real parallelism. */
   DATABASE_POOL_MAX: z.coerce.number().int().min(1).max(100).optional(),
+  /**
+   * Reverse proxies in front of the app that append to X-Forwarded-For. Optional; `clientIp()` falls back to 1.
+   * 0 = no trusted proxy (X-Forwarded-For is ignored). Must match the deployment, or rate limits key on forgeable IPs.
+   */
+  TRUSTED_PROXY_HOPS: z.coerce.number().int().min(0).max(5).optional(),
 });
 
 export type Env = z.infer<typeof envSchema>;

@@ -75,4 +75,17 @@ describe("<CancelBooking>", () => {
     rerender(<ToastProvider>{null}</ToastProvider>);
     expect(screen.getByRole("status").textContent).toMatch(/Booking cancelled/);
   });
+
+  it("CLASS_STARTED → back to idle with an explanation, no retry loop", async () => {
+    const user = userEvent.setup();
+    cancelBookingAction.mockResolvedValue(fail("CLASS_STARTED"));
+    render(<CancelBooking bookingId={BOOKING_ID} classTitle="HIIT" />);
+
+    await user.click(screen.getByRole("button", { name: "Cancel booking for HIIT" }));
+    await user.click(screen.getByRole("button", { name: "Cancel booking" }));
+
+    expect(await screen.findByText(/already started/)).toBeTruthy();
+    expect(screen.queryByRole("group")).toBeNull();
+    expect(cancelBookingAction).toHaveBeenCalledTimes(1);
+  });
 });
